@@ -10792,7 +10792,7 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
         let c = enc::check(&f, &meshes);
         let mut ok = !c.clashes.iter().any(|k| k.certain);
         let mut solids = Vec::new();
-        for enc::Printed { name, solid: s, thinnest: thin } in &c.solids {
+        for enc::Printed { name, solid: s, thin: enc::Thin { wall: thin, ridge } } in &c.solids {
             let whole = s.open_edges == 0 && s.shells.len() == 1 && s.volume() > 0.0;
             let wont = process.as_ref().map(|p| enc::against(p, s, thin.map(|t| t.0))).unwrap_or_default();
             ok &= whole && wont.is_empty();
@@ -10807,6 +10807,7 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
                     ("size", Json::Arr(size.iter().map(|v| ((v * 100.0).round() / 100.0).into()).collect())),
                     ("triangles", s.triangles.into()),
                     ("thinnest", thin.map(|t| Json::obj(vec![("mm", ((t.0 * 100.0).round() / 100.0).into()), ("at", Json::Arr(t.1.iter().map(|v| ((v * 10.0).round() / 10.0).into()).collect()))])).unwrap_or(Json::Null)),
+                    ("ridge", ridge.map(|t| Json::obj(vec![("mm", ((t.0 * 100.0).round() / 100.0).into()), ("high", ((t.1 * 10.0).round() / 10.0).into()), ("at", Json::Arr(t.2.iter().map(|v| ((v * 10.0).round() / 10.0).into()).collect()))])).unwrap_or(Json::Null)),
                     ("process", Json::Arr(wont.iter().map(|w| w.as_str().into()).collect())),
                 ]));
                 continue;
@@ -10824,6 +10825,9 @@ fn enclosure_cmd(argv: &[String]) -> Result<bool, String> {
             }
             if let Some((t, p)) = thin {
                 println!("  thinnest {t:.2} mm at {} (from the middle of a face straight through, over a sample of the faces)", at(*p));
+            }
+            if let Some((t, high, p)) = ridge.filter(|r| thin.is_none_or(|w| r.0 < w.0)) {
+                println!("  ridge    {t:.2} mm wide and {high:.1} mm high at {}: what engraved letters or the like leave standing, not a wall and not held against the process; too thin to print, it is left out", at(p));
             }
             for w in &wont {
                 println!("  process  {w}");

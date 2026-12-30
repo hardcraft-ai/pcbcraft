@@ -70,7 +70,91 @@ fn a_solid_is_closed_and_in_one_piece() {
     assert!(inside_out.solidity().volume() < 0.0);
 
     let wall = mesh("wall", &[([0.0, 0.0, 0.0], [40.0, 1.5, 30.0])]);
-    assert!((wall.thinnest().unwrap().0 - 1.5).abs() < 1e-3, "{:?}", wall.thinnest());
+    assert!((wall.thinnest().wall.unwrap().0 - 1.5).abs() < 1e-3, "{:?}", wall.thinnest());
+}
+
+/// What is left between two engraved grooves is a ridge and no wall; a lip as thin that stands
+/// higher is a wall, and so is the bridge between two openings.
+#[test]
+fn a_low_ridge_is_no_wall() {
+    // A lid 2 mm thick with `high` left standing on it, 0.2 mm wide, between fields that high.
+    let lid = |high: f64| {
+        let ring = [(0.0, 0.0), (20.0, 0.0), (20.0, 2.0), (13.0, 2.0), (13.0, 2.0 - high), (12.2, 2.0 - high), (12.2, 2.0), (12.0, 2.0), (12.0, 2.0 - high), (11.0, 2.0 - high), (11.0, 2.0), (0.0, 2.0)];
+        extruded(&ring, 30.0)
+    };
+    let t = lid(0.6).thinnest();
+    let (thin, high, _) = t.ridge.expect("a ridge");
+    assert!((thin - 0.2).abs() < 1e-3 && (high - 0.6).abs() < 0.11, "{t:?}");
+    assert!((t.wall.unwrap().0 - 1.4).abs() < 1e-3, "the floor of the grooves: {t:?}");
+    let t = lid(1.3).thinnest();
+    assert!(t.ridge.is_none() && (t.wall.unwrap().0 - 0.2).abs() < 1e-3, "{t:?}");
+    // A bar 0.5 mm wide between two slots right through a lid 0.8 mm thick.
+    let bar = mesh("bar", &[([0.0, 0.0, 0.0], [0.5, 30.0, 0.8])]).thinnest();
+    assert!(bar.ridge.is_none() && (bar.wall.unwrap().0 - 0.5).abs() < 1e-3, "{bar:?}");
+}
+
+/// An outline in x and z drawn out along y, as a solid. Its corners turn left, and every part of it
+/// is seen from none but its own triangles: cut by ears.
+fn extruded(ring: &[(f64, f64)], long: f64) -> Mesh {
+    let n = ring.len();
+    let at = |k: usize, y: f64| [ring[k].0, y, ring[k].1];
+    let mut tris = Vec::new();
+    for k in 0..n {
+        let j = (k + 1) % n;
+        tris.push([at(k, 0.0), at(j, 0.0), at(j, long)]);
+        tris.push([at(k, 0.0), at(j, long), at(k, long)]);
+    }
+    let cross = |a: usize, b: usize, c: usize| (ring[b].0 - ring[a].0) * (ring[c].1 - ring[a].1) - (ring[b].1 - ring[a].1) * (ring[c].0 - ring[a].0);
+    let mut left: Vec<usize> = (0..n).collect();
+    while left.len() > 2 {
+        let m = left.len();
+        let i = (0..m)
+            .find(|&i| {
+                let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+                cross(a, b, c) > 1e-9 && !left.iter().any(|&q| q != a && q != b && q != c && cross(a, b, q) >= 0.0 && cross(b, c, q) >= 0.0 && cross(c, a, q) >= 0.0)
+            })
+            .expect("an ear");
+        let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
+        tris.push([at(a, 0.0), at(c, 0.0), at(b, 0.0)]);
+        tris.push([at(a, long), at(b, long), at(c, long)]);
+        left.remove(i);
+    }
+    // The faces looking out: y runs into the picture, so the outline is seen from its back.
+    for t in &mut tris {
+        t.swap(1, 2);
+    }
+    Mesh { name: "extruded".into(), tris }
+}
+
+/// A lid with a hole for a knob's shaft goes over the knob: the body under it is wider than the
+/// hole, the shaft is not. The same lid lower down is where the body is.
+#[test]
+fn a_shaft_goes_through_its_hole() {
+    let mut f = facts();
+    let i = f.parts.iter().position(|p| p.kind == "connector").unwrap();
+    let (c, t) = (f.parts[i].center(), f.thickness);
+    let round = |r: f64| (0..24).map(|k| (k as f64 * std::f64::consts::PI / 12.0).sin_cos()).map(|(s, x)| c + pcbcraft::geom::Pt::new(r * x, r * s)).collect::<Vec<_>>();
+    let own = f.parts[i].refdes.clone();
+    f.parts.retain(|p| p.refdes == own);
+    let p = &mut f.parts[0];
+    p.exact = true;
+    p.z = (t, t + 20.0);
+    p.height = 20.0;
+    let square = |r: f64| [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| c + pcbcraft::geom::Pt::new(x, y));
+    p.corners = square(6.0);
+    p.slices = vec![enc::Slice { z: (t, t + 5.0), ring: square(6.0).to_vec() }, enc::Slice { z: (t + 5.0, t + 20.0), ring: round(3.0) }];
+    // Four blocks around an opening 6.4 mm square, which leaves the round shaft 0.2 mm.
+    let lid = |z: f64| {
+        let (o, w) = (3.2, 15.0);
+        let b = |x0: f64, y0: f64, x1: f64, y1: f64| ([c.x + x0, c.y + y0, z], [c.x + x1, c.y + y1, z + 2.0]);
+        mesh("lid", &[b(-w, -w, w, -o), b(-w, o, w, w), b(-w, -o, -o, o), b(o, -o, w, o)])
+    };
+    let clear = enc::check(&f, &[lid(t + 5.0)]);
+    assert!(clear.clashes.is_empty(), "lying on the body, around the shaft: {:?}", clear.clashes);
+    let low = enc::check(&f, &[lid(t + 4.0)]);
+    assert!(low.clashes.iter().any(|k| k.certain), "a millimetre into the body");
+    f.parts[0].slices.clear();
+    assert!(!enc::check(&f, &[lid(t + 8.0)]).clashes.is_empty(), "with the shape not known the part is a box");
 }
 
 /// A box that keeps clear of the board passes; one with material where a part stands does not,

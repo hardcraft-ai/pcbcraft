@@ -341,7 +341,7 @@ function showCheck() {
   out.push(check.ok ? '<div class="ok">the box is whole, the board goes in, nothing the process cannot make</div>' : '<div class="warn">see below and the Problems panel</div>');
   for (const s of check.solids || []) {
     const part = s.file.includes('-lid') ? 'lid' : 'tray';
-    out.push(`<div class="line small ${s.closed && s.pieces === 1 ? '' : 'bad'}">${part}: ${s.closed ? 'closed' : `${s.open_edges} open edges`}, ${s.pieces} piece${s.pieces === 1 ? '' : 's'}, thinnest ${f1(s.thinnest?.mm)} mm</div>`);
+    out.push(`<div class="line small ${s.closed && s.pieces === 1 ? '' : 'bad'}">${part}: ${s.closed ? 'closed' : `${s.open_edges} open edges`}, ${s.pieces} piece${s.pieces === 1 ? '' : 's'}, thinnest ${f1(s.thinnest?.mm)} mm${s.ridge && s.ridge.mm < (s.thinnest?.mm ?? Infinity) ? `, a ridge ${s.ridge.mm} mm wide between engraved letters` : ''}</div>`);
     for (const p of s.process || []) out.push(`<div class="line small warn">${part}: ${esc(p)}</div>`);
   }
   const clashes = check.clashes || [];

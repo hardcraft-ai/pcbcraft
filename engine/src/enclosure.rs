@@ -51,6 +51,10 @@ pub struct PartFact {
     pub corners: [Pt; 4],
     /// From where to where the body stands, z of the frame.
     pub z: (f64, f64),
+    /// The body's shape by height, from the faces of its 3D model: a switch with a thin shaft is
+    /// wide below and thin above. Empty when the faces are not known: the body is then the box of
+    /// `corners` and `z`.
+    pub slices: Vec<Slice>,
     /// How far the body stands out from its side of the board.
     pub height: f64,
     pub from: HeightFrom,
@@ -94,6 +98,13 @@ impl PartFact {
         }
         b
     }
+}
+
+/// The outline of a body between two heights: the convex shape around all of it there.
+#[derive(Clone, Debug)]
+pub struct Slice {
+    pub z: (f64, f64),
+    pub ring: Vec<Pt>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +223,140 @@ fn each_vrml_point(text: &str, each: &mut dyn FnMut([f64; 3])) -> Option<()> {
         rest = &rest[open + close..];
     }
     Some(())
+}
+
+/// Every triangle of a VRML model, in the file's own units; None when a face cannot be read or a
+/// list of points has no faces of its own beside it.
+fn vrml_faces(text: &str) -> Option<Vec<[V; 3]>> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("point") {
+        rest = &rest[i + 5..];
+        let open = rest.find('[')?;
+        if !rest[..open].trim().is_empty() {
+            continue;
+        }
+        let close = open + rest[open..].find(']')?;
+        let nums = rest[open + 1..close].split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(|s| s.parse::<f64>().ok()).collect::<Option<Vec<f64>>>()?;
+        let pts: Vec<V> = nums.as_chunks::<3>().0.to_vec();
+        rest = &rest[close..];
+        let faces = rest.find("coordIndex")?;
+        if rest.find("point").is_some_and(|p| p < faces) {
+            return None;
+        }
+        rest = &rest[faces..];
+        let (open, close) = (rest.find('[')?, rest.find(']')?);
+        let ids = rest.get(open + 1..close)?.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(|s| s.parse::<i64>().ok()).collect::<Option<Vec<i64>>>()?;
+        for face in ids.split(|i| *i < 0) {
+            for k in 2..face.len() {
+                let at = |i: i64| pts.get(i as usize).copied();
+                out.push([at(face[0])?, at(face[k - 1])?, at(face[k])?]);
+            }
+        }
+        rest = &rest[close..];
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The convex shape around some points, corners in turn.
+fn hull(pts: &[Pt]) -> Vec<Pt> {
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    p.dedup_by(|a, b| a.dist(*b) < 1e-6);
+    if p.len() < 3 {
+        return p;
+    }
+    let mut out: Vec<Pt> = Vec::new();
+    for pass in 0..2 {
+        let start = out.len();
+        for q in &p {
+            while out.len() >= start + 2 && (out[out.len() - 1] - out[out.len() - 2]).cross(*q - out[out.len() - 1]) <= 1e-9 {
+                out.pop();
+            }
+            out.push(*q);
+        }
+        out.pop();
+        if pass == 0 {
+            p.reverse();
+        }
+    }
+    out
+}
+
+/// Heights nearer each other than this are one, mm.
+const LEVEL: f64 = 0.05;
+/// No more slices than this to a part.
+const SLICES: usize = 48;
+
+/// The shape of a body by height, x and y as given. Cut at the heights where the body has corners:
+/// between two of them its outline changes evenly, if at all.
+fn slices(tris: &[[V; 3]]) -> Vec<Slice> {
+    let mut levels: Vec<f64> = tris.iter().flatten().map(|p| p[2]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|b, a| *b - *a < LEVEL);
+    let mut feel: Vec<Vec<Pt>> = vec![Vec::new(); levels.len().saturating_sub(1)];
+    for t in tris {
+        let (lo, hi) = t.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+        let first = levels.partition_point(|l| *l <= lo).saturating_sub(1);
+        for k in first..feel.len() {
+            let (a, b) = (levels[k], levels[k + 1]);
+            if a > hi {
+                break;
+            }
+            // What ends a hair over the lower height belongs to the slice under it.
+            feel[k].extend(clip_z(t, a + LEVEL.min((b - a) / 2.0), b - 1e-3).iter().map(|p| Pt::new(p[0], p[1])));
+        }
+    }
+    let bounds = |r: &[Pt]| {
+        let mut b = Aabb::empty();
+        r.iter().for_each(|p| b.add(*p));
+        b
+    };
+    let mut out: Vec<Slice> = Vec::new();
+    for (k, pts) in feel.iter().enumerate() {
+        let ring = hull(pts);
+        if ring.len() < 3 {
+            continue;
+        }
+        let z = (levels[k], levels[k + 1]);
+        if let Some(l) = out.last_mut().filter(|l| (l.z.1 - z.0).abs() < 1e-9) {
+            let (a, b) = (bounds(&l.ring), bounds(&ring));
+            if a.lo.dist(b.lo) < LEVEL && a.hi.dist(b.hi) < LEVEL && (area(&l.ring).abs() - area(&ring).abs()).abs() < LEVEL * (a.w() + a.h()) {
+                *l = Slice { z: (l.z.0, z.1), ring: hull(&[l.ring.as_slice(), &ring].concat()) };
+                continue;
+            }
+        }
+        out.push(Slice { z, ring });
+    }
+    // Too many, a rounded body: the thinnest go together with the one over them.
+    while out.len() > SLICES {
+        let k = (0..out.len() - 1).min_by(|&a, &b| (out[a + 1].z.1 - out[a].z.0).total_cmp(&(out[b + 1].z.1 - out[b].z.0))).unwrap();
+        let up = out.remove(k + 1);
+        out[k] = Slice { z: (out[k].z.0, up.z.1), ring: hull(&[out[k].ring.as_slice(), &up.ring].concat()) };
+    }
+    out
+}
+
+/// The shape of a part's 3D model by height, in the part's own frame as [`model_box`] has it.
+/// Models are read once for each way they are turned and scaled.
+fn model_slices(part: &Part, project: &Path, seen: &mut HashMap<String, Vec<Slice>>) -> Vec<Slice> {
+    let Some(m) = part.model.as_ref() else { return Vec::new() };
+    let Some(file) = crate::models::drawable(&m.path, project) else { return Vec::new() };
+    let own = seen.entry(format!("{} {:?} {:?}", file.display(), m.scale, m.rotate)).or_insert_with(|| {
+        let Some(mut tris) = std::fs::read_to_string(&file).ok().and_then(|t| vrml_faces(&t)) else { return Vec::new() };
+        for v in tris.iter_mut().flatten() {
+            *v = [0, 1, 2].map(|i| v[i] * 2.54 * m.scale[i]);
+            for axis in 0..3 {
+                *v = turn(*v, axis, -m.rotate[axis]);
+            }
+        }
+        slices(&tris)
+    });
+    let place = |p: &Pt| {
+        let (x, y) = (p.x + m.offset[0], p.y + m.offset[1]);
+        if part.back { Pt::new(x, y) } else { Pt::new(x, -y) }
+    };
+    own.iter().map(|s| Slice { z: (s.z.0 + m.offset[2], s.z.1 + m.offset[2]), ring: s.ring.iter().map(place).collect() }).collect()
 }
 
 /// Turn about one axis by `deg`, counter-clockwise seen from the axis' tip.
@@ -464,6 +609,7 @@ pub fn facts(board: &Board, thickness: f64, project: &Path) -> Facts {
     let mut holes = Vec::new();
     let mut parts = Vec::new();
     let mut seen = HashMap::new();
+    let mut shapes = HashMap::new();
     // Heights come from the models: STEP models are made drawable first (once, kept in a cache).
     let _ = crate::models::prepare(board, project);
     for (i, part) in board.parts.iter().enumerate() {
@@ -484,6 +630,12 @@ pub fn facts(board: &Board, thickness: f64, project: &Path) -> Facts {
         let corners = [body.lo, Pt::new(body.hi.x, body.lo.y), body.hi, Pt::new(body.lo.x, body.hi.y)].map(|c| to(part.to_abs(c)));
         // Turning y over turns the corners' sense too; nothing below depends on it.
         let z = if part.back { (-hi, -lo) } else { (thickness + lo, thickness + hi) };
+        // A height told in a field is over the model's: the model's shape says nothing then.
+        let slices = if from == HeightFrom::Model { model_slices(part, project, &mut shapes) } else { Vec::new() };
+        let slices = slices
+            .into_iter()
+            .map(|s| Slice { z: if part.back { (-s.z.1, -s.z.0) } else { (thickness + s.z.0, thickness + s.z.1) }, ring: hull(&s.ring.iter().map(|c| to(part.to_abs(*c))).collect::<Vec<_>>()) })
+            .collect();
         // The body against the edge, felt at its corners and the middles of its sides.
         let feel: Vec<Pt> = (0..4).flat_map(|k| [corners[k], (corners[k] + corners[(k + 1) % 4]) * 0.5]).collect();
         let (reach, far) = feel.iter().map(|p| (poly_sdf(*p, &outline), *p)).fold((f64::NEG_INFINITY, feel[0]), |m, v| if v.0 > m.0 { v } else { m });
@@ -491,7 +643,7 @@ pub fn facts(board: &Board, thickness: f64, project: &Path) -> Facts {
         let nearest = (0..n).map(|k| (dist_pt_seg(far, outline[k], outline[(k + 1) % n]), k)).fold((f64::INFINITY, 0), |m, v| if v.0 < m.0 { v } else { m }).1;
         let along = outline[(nearest + 1) % n] - outline[nearest];
         let normal = Pt::new(along.y, -along.x) * (1.0 / along.len().max(1e-9));
-        parts.push(PartFact { part: i, refdes: part.refdes.clone(), value: part.value.clone(), footprint: part.footprint.clone(), back: part.back, kind, corners, z, height: hi.max(0.0), from, exact, upright: part.footprint.to_lowercase().contains("vertical"), reach, normal });
+        parts.push(PartFact { part: i, refdes: part.refdes.clone(), value: part.value.clone(), footprint: part.footprint.clone(), back: part.back, kind, corners, z, slices, height: hi.max(0.0), from, exact, upright: part.footprint.to_lowercase().contains("vertical"), reach, normal });
     }
     let pins_through = board.parts.iter().any(|p| !p.back && p.pads.iter().any(|d| d.kind == PadKind::Thru) && kind(p) != "hole");
     Facts { origin, corner_radius: if closed { rounded(&outline, size.0, size.1) } else { None }, outline, cutouts, closed, size, thickness, holes, parts, pins_through }
@@ -734,11 +886,12 @@ impl Mesh {
     }
 
     /// The thinnest place found: from the middle of a face straight in to the other side of the
-    /// material, over a sample of the faces. Returns the thickness and where.
-    pub fn thinnest(&self) -> Option<(f64, V)> {
+    /// material, over a sample of the faces. And, apart from it, the thinnest low ridge: what is
+    /// left standing between two engraved letters is no wall, and nothing leans on it.
+    pub fn thinnest(&self) -> Thin {
         let most = (400_000_000 / self.tris.len().max(1)).clamp(200, 4000);
         let stride = self.tris.len().div_ceil(most).max(1);
-        let mut best: Option<(f64, V)> = None;
+        let mut best = Thin::default();
         for t in self.tris.iter().step_by(stride) {
             let nrm = cross(sub(t[1], t[0]), sub(t[2], t[0]));
             let len = dot(nrm, nrm).sqrt();
@@ -750,13 +903,68 @@ impl Mesh {
             let mid = [0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
             let o = along(mid, d, 1e-4);
             if let Some(far) = self.tris.iter().filter_map(|u| ray_tri(o, d, u)).min_by(|a, b| a.total_cmp(b)) {
-                if best.is_none_or(|b| far < b.0) {
-                    best = Some((far, mid));
+                if best.wall.is_some_and(|b| far >= b.0) {
+                    continue;
+                }
+                match self.ridge(along(mid, d, far / 2.0), d, far) {
+                    Some(high) if best.ridge.is_none_or(|b| far < b.0) => best.ridge = Some((far, high, mid)),
+                    Some(_) => {}
+                    None => best.wall = Some((far, mid)),
                 }
             }
         }
         best
     }
+
+    /// Is the thin place at `m`, `thin` through along `d`, a low ridge on something thick? Then how
+    /// high it stands. A ridge has a flat top square to it, in the open, and on the other side,
+    /// no deeper than an engraving, it has grown into a body. A thin wall goes on for longer than
+    /// that; the bridge between two openings of a lid is open on both sides, or on neither.
+    fn ridge(&self, m: V, d: V, thin: f64) -> Option<f64> {
+        const LOW: f64 = 1.0;
+        const NEAR_BY: f64 = 4.0;
+        if thin >= NEAR_BY / 2.0 {
+            return None;
+        }
+        let near: Vec<&[V; 3]> = self.tris.iter().filter(|t| (0..3).all(|i| t.iter().any(|p| p[i] > m[i] - NEAR_BY) && t.iter().any(|p| p[i] < m[i] + NEAR_BY))).collect();
+        let hit = |o: V, d: V| near.iter().filter_map(|t| ray_tri(o, d, t).map(|f| (f, *t))).min_by(|a, b| a.0.total_cmp(&b.0));
+        // Two directions across `d`, and those between them.
+        let least = (0..3).min_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs())).unwrap();
+        let mut e = [0.0; 3];
+        e[least] = 1.0;
+        let unit = |v: V| v.map(|c| c / dot(v, v).sqrt());
+        let a = unit(cross(d, e));
+        let b = cross(d, a);
+        (0..24).find_map(|k| {
+            let (s, c) = (k as f64 * std::f64::consts::PI / 12.0).sin_cos();
+            let up = [0, 1, 2].map(|i| a[i] * c + b[i] * s);
+            let (top, face) = hit(m, up)?;
+            let nrm = cross(sub(face[1], face[0]), sub(face[2], face[0]));
+            if top > LOW || dot(nrm, up) < 0.97 * dot(nrm, nrm).sqrt() {
+                return None;
+            }
+            let down = up.map(|c| -c);
+            let deep = hit(m, down).map_or(NEAR_BY, |h| h.0);
+            let mut s = 0.1;
+            while top + s <= LOW + 1e-9 && s < deep {
+                let q = along(m, down, s);
+                let through = [d, d.map(|c| -c)].iter().map(|d| hit(q, *d).map_or(NEAR_BY, |h| h.0)).sum::<f64>();
+                if through >= (2.0 * thin).max(1.5) && deep - s > 0.3 {
+                    return Some(top + s - 0.1);
+                }
+                s += 0.1;
+            }
+            None
+        })
+    }
+}
+
+/// The thin places of a solid: how thin, and where.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Thin {
+    pub wall: Option<(f64, V)>,
+    /// A ridge left standing on something thick: how thin, how high, and where.
+    pub ridge: Option<(f64, f64, V)>,
 }
 
 /// Where a ray meets a triangle: the distance along it, if in front of the start.
@@ -778,33 +986,34 @@ fn ray_tri(o: V, d: V, t: &[V; 3]) -> Option<f64> {
     (far > 1e-7).then_some(far)
 }
 
-/// Does a triangle touch the box of half sizes `h` about the origin? By separating axes: the
-/// box's three, the triangle's normal, and the nine made of an edge of each.
-fn tri_box(v: &[V; 3], h: V) -> bool {
-    for i in 0..3 {
-        if v.iter().all(|p| p[i] > h[i]) || v.iter().all(|p| p[i] < -h[i]) {
-            return false;
+/// What of a triangle is further than `slack` inside the convex outline `ring`, between two heights.
+fn inside(t: &[V; 3], ring: &[Pt], z: (f64, f64), slack: f64) -> Vec<V> {
+    let mut poly = clip_z(t, z.0, z.1);
+    let turn = if area(ring) < 0.0 { -1.0 } else { 1.0 };
+    for i in 0..ring.len() {
+        let (a, e) = (ring[i], ring[(i + 1) % ring.len()] - ring[i]);
+        if e.len() < 1e-9 {
+            continue;
         }
-    }
-    let e = [sub(v[1], v[0]), sub(v[2], v[1]), sub(v[0], v[2])];
-    let apart = |axis: V| {
-        let r = h[0] * axis[0].abs() + h[1] * axis[1].abs() + h[2] * axis[2].abs();
-        let p = v.map(|q| dot(axis, q));
-        p.iter().all(|x| *x > r) || p.iter().all(|x| *x < -r)
-    };
-    if apart(cross(e[0], e[1])) {
-        return false;
-    }
-    for edge in e {
-        for i in 0..3 {
-            let mut unit = [0.0; 3];
-            unit[i] = 1.0;
-            if apart(cross(unit, edge)) {
-                return false;
+        let n = Pt::new(-e.y, e.x) * (turn / e.len());
+        let deep = |p: &V| (Pt::new(p[0], p[1]) - a).dot(n) - slack;
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for k in 0..poly.len() {
+            let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+            let (dp, dq) = (deep(&p), deep(&q));
+            if dp >= 0.0 {
+                out.push(p);
+            }
+            if (dp >= 0.0) != (dq >= 0.0) {
+                out.push(along(p, sub(q, p), dp / (dp - dq)));
             }
         }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
     }
-    true
+    poly
 }
 
 /// Something of the box where the board or a part is.
@@ -837,8 +1046,8 @@ pub struct Way {
 pub struct Printed {
     pub name: String,
     pub solid: Solidity,
-    /// The thinnest place found and where: see [`Mesh::thinnest`].
-    pub thinnest: Option<(f64, [f64; 3])>,
+    /// The thinnest places found and where: see [`Mesh::thinnest`].
+    pub thin: Thin,
 }
 
 #[derive(Clone, Debug)]
@@ -860,7 +1069,7 @@ const SLACK: f64 = 0.05;
 
 /// Check a box, drawn as one or more solids in the frame of [`facts`], against the board.
 pub fn check(f: &Facts, meshes: &[Mesh]) -> Check {
-    let solids = meshes.iter().map(|m| Printed { name: m.name.clone(), solid: m.solidity(), thinnest: m.thinnest() }).collect();
+    let solids = meshes.iter().map(|m| Printed { name: m.name.clone(), solid: m.solidity(), thin: m.thinnest() }).collect();
     let mut clashes = Vec::new();
     let through: Vec<&Hole> = f.holes.iter().collect();
 
@@ -890,41 +1099,39 @@ pub fn check(f: &Facts, meshes: &[Mesh]) -> Check {
         }
     }
 
-    // The parts: each a box standing on its side of the board, and under the board a second one
-    // where a model shows pins coming through.
+    // The parts: each standing on its side of the board in the shape its model has at each height,
+    // or as a box, and under the board where a model shows pins coming through.
     for p in f.parts.iter().filter(|p| p.height > 2.0 * SLACK && p.kind != "hole") {
-        let c = p.center();
-        let (eu, ew) = (p.corners[1] - p.corners[0], p.corners[3] - p.corners[0]);
-        let (lu, lw) = (eu.len(), ew.len());
-        if lu < 4.0 * SLACK || lw < 4.0 * SLACK {
-            continue;
-        }
-        let (u, w) = (eu * (1.0 / lu), ew * (1.0 / lw));
-        let mut spans = vec![if p.back { (p.z.0, p.z.1.min(0.0)) } else { (p.z.0.max(f.thickness), p.z.1) }];
-        if p.exact && !p.back && p.z.0 < 0.0 {
-            spans.push((p.z.0, 0.0));
-        } else if p.exact && p.back && p.z.1 > f.thickness {
-            spans.push((f.thickness, p.z.1));
-        }
-        for (z0, z1) in spans {
-            let zc = (z0 + z1) / 2.0;
-            let h = [lu / 2.0 - SLACK, lw / 2.0 - SLACK, (z1 - z0) / 2.0 - SLACK];
-            if h[2] <= 0.0 {
+        let whole = [Slice { z: p.z, ring: p.corners.to_vec() }];
+        let shape = if p.slices.is_empty() { &whole[..] } else { &p.slices[..] };
+        for s in shape {
+            let mut spans = vec![if p.back { (s.z.0, s.z.1.min(0.0)) } else { (s.z.0.max(f.thickness), s.z.1) }];
+            if p.exact {
+                spans.push(if p.back { (s.z.0.max(f.thickness), s.z.1) } else { (s.z.0, s.z.1.min(0.0)) });
+            }
+            let mut b = Aabb::empty();
+            s.ring.iter().for_each(|c| b.add(*c));
+            if b.w() < 4.0 * SLACK || b.h() < 4.0 * SLACK {
                 continue;
             }
-            let local = |q: V| {
-                let d = Pt::new(q[0] - c.x, q[1] - c.y);
-                [d.dot(u), d.dot(w), q[2] - zc]
-            };
-            for m in meshes {
-                // Where: the corner or middle of the triangle that is nearest the part's own middle.
-                let nearest = |t: &[V; 3]| {
-                    let mid = [0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
-                    [t[0], t[1], t[2], mid].into_iter().min_by(|a, b| dot(local(*a), local(*a)).total_cmp(&dot(local(*b), local(*b)))).unwrap()
-                };
-                let hit = m.tris.iter().find(|t| tri_box(&t.map(local), h)).map(nearest).or_else(|| m.holds([c.x, c.y, zc]).then_some([c.x, c.y, zc]));
-                if let Some(at) = hit {
-                    if !clashes.iter().any(|k: &Clash| k.what == p.refdes && k.mesh == m.name) {
+            let c = s.ring.iter().fold(Pt::new(0.0, 0.0), |a, q| a + *q) * (1.0 / s.ring.len() as f64);
+            for (z0, z1) in spans.into_iter().filter(|z| z.1 - z.0 > 1e-3) {
+                // A slice may be thinner than the slack itself.
+                let give = SLACK.min((z1 - z0) / 3.0);
+                let (z0, z1) = (z0 + give, z1 - give);
+                for m in meshes {
+                    if clashes.iter().any(|k: &Clash| k.what == p.refdes && k.mesh == m.name) {
+                        continue;
+                    }
+                    let near = |t: &[V; 3]| {
+                        t.iter().any(|q| q[0] > b.lo.x) && t.iter().any(|q| q[0] < b.hi.x) && t.iter().any(|q| q[1] > b.lo.y) && t.iter().any(|q| q[1] < b.hi.y) && t.iter().any(|q| q[2] > z0) && t.iter().any(|q| q[2] < z1)
+                    };
+                    let hit = m.tris.iter().filter(|t| near(t)).find_map(|t| {
+                        let in_it = inside(t, &s.ring, (z0, z1), SLACK);
+                        (in_it.len() >= 3).then(|| in_it.iter().fold([0.0; 3], |a, q| [0, 1, 2].map(|i| a[i] + q[i] / in_it.len() as f64)))
+                    });
+                    let mid = [c.x, c.y, (z0 + z1) / 2.0];
+                    if let Some(at) = hit.or_else(|| m.holds(mid).then_some(mid)) {
                         clashes.push(Clash { what: p.refdes.clone(), mesh: m.name.clone(), at, certain: p.exact });
                     }
                 }
@@ -1133,11 +1340,42 @@ mod tests {
     }
 
     #[test]
-    fn triangle_against_box() {
-        let h = [1.0, 1.0, 1.0];
-        assert!(tri_box(&[[-3.0, 0.0, 0.0], [3.0, 0.1, 0.0], [0.0, 3.0, 0.2]], h), "passes through");
-        assert!(tri_box(&[[-9.0, -9.0, 0.5], [9.0, -9.0, 0.5], [0.0, 9.0, 0.5]], h), "the box is in the middle of it");
-        assert!(!tri_box(&[[2.0, 2.0, 0.0], [3.0, 2.0, 0.0], [2.0, 3.0, 0.0]], h), "beside");
-        assert!(!tri_box(&[[3.5, -1.0, 0.0], [-1.0, 3.5, 0.0], [3.5, 3.5, 0.0]], h), "past a corner, inside the box around it");
+    fn triangle_against_outline() {
+        let box_ = [Pt::new(-1.0, -2.0), Pt::new(1.0, -2.0), Pt::new(1.0, 2.0), Pt::new(-1.0, 2.0)];
+        let into = |t: [V; 3]| {
+            let turned: Vec<Pt> = box_.iter().rev().copied().collect();
+            let (a, b) = (inside(&t, &box_, (-1.0, 1.0), 0.0), inside(&t, &turned, (-1.0, 1.0), 0.0));
+            assert_eq!(a.is_empty(), b.is_empty(), "either way round");
+            !a.is_empty()
+        };
+        assert!(into([[-3.0, 0.0, 0.0], [3.0, 0.1, 0.0], [0.0, 3.0, 0.2]]), "passes through");
+        assert!(into([[-9.0, -9.0, 0.5], [9.0, -9.0, 0.5], [0.0, 9.0, 0.5]]), "the outline is in the middle of it");
+        assert!(!into([[2.0, 2.0, 0.0], [3.0, 2.0, 0.0], [2.0, 3.0, 0.0]]), "beside");
+        assert!(!into([[4.5, -1.0, 0.0], [-1.0, 4.5, 0.0], [4.5, 4.5, 0.0]]), "past a corner, inside the box around it");
+        assert!(!into([[-3.0, 0.0, 1.5], [3.0, 0.1, 1.5], [0.0, 3.0, 1.7]]), "over it");
+    }
+
+    /// A flat body with a round shaft on it: two slices, the upper one as round as the shaft.
+    #[test]
+    fn the_shape_of_a_body_by_height() {
+        let mut faces = String::new();
+        let mut prism = |ring: &[(f64, f64)], z: (f64, f64)| {
+            let n = ring.len();
+            let pts: Vec<String> = [z.0, z.1].iter().flat_map(|h| ring.iter().map(move |p| format!("{} {} {h}", p.0, p.1))).collect();
+            let mut ids: Vec<String> = (0..n).map(|k| format!("{k}, {}, {}, {}, -1", (k + 1) % n, n + (k + 1) % n, n + k)).collect();
+            ids.push((0..n).map(|k| format!("{k}, ")).collect::<String>() + "-1");
+            ids.push((n..2 * n).map(|k| format!("{k}, ")).collect::<String>() + "-1");
+            faces += &format!("Shape {{ geometry IndexedFaceSet {{ coord Coordinate {{ point [ {} ] }} coordIndex [ {} ] }} }}\n", pts.join(", "), ids.join(", "));
+        };
+        prism(&[(-6.0, -6.0), (6.0, -6.0), (6.0, 6.0), (-6.0, 6.0)], (0.0, 5.0));
+        let round: Vec<(f64, f64)> = (0..24).map(|k| (k as f64 * std::f64::consts::PI / 12.0).sin_cos()).map(|(s, c)| (3.0 * c, 3.0 * s)).collect();
+        prism(&round, (5.0, 20.0));
+        let s = slices(&vrml_faces(&faces).unwrap());
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert!((s[0].z.1 - 5.0).abs() < 1e-9 && (s[1].z.1 - 20.0).abs() < 1e-9);
+        assert_eq!((s[0].ring.len(), s[1].ring.len()), (4, 24));
+        assert!((area(&s[0].ring).abs() - 144.0).abs() < 1e-6 && (area(&s[1].ring).abs() - 27.95).abs() < 0.01);
+        assert!(vrml_faces("point [ 0 0 0 ] coordIndex [ 0, 7, 8, -1 ]").is_none(), "a face of points that are not there");
+        assert!(vrml_faces("point [ 0 0 0 ]").is_none(), "no faces");
     }
 }
