@@ -238,7 +238,7 @@ fn vrml_faces(text: &str) -> Option<Vec<[V; 3]>> {
         }
         let close = open + rest[open..].find(']')?;
         let nums = rest[open + 1..close].split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(|s| s.parse::<f64>().ok()).collect::<Option<Vec<f64>>>()?;
-        let pts: Vec<V> = nums.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let pts: Vec<V> = nums.as_chunks::<3>().0.to_vec();
         rest = &rest[close..];
         let faces = rest.find("coordIndex")?;
         if rest.find("point").is_some_and(|p| p < faces) {
