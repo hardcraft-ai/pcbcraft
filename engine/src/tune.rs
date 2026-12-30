@@ -81,7 +81,9 @@ pub fn length(board: &Board, net: usize, stack: Option<&Stackup>) -> f64 {
 /// The copper of a net that leads only to pads of parts not fitted (`dnp`), a header for a probe
 /// or a part left off: a stub, no part of the way a signal goes, so no part of its length to match
 /// nor a place for a meander (PCB-469). Per track of it, by index into `board.tracks`, how much of
-/// it is stub: a track the way goes into halfway, a T, is stub only beyond the T.
+/// it is stub: a track the way goes into halfway, a T, is stub only beyond the T. A pad is copper
+/// all the same, part or no part: a way that comes in at one side of it and goes on at another, or
+/// through its plated hole to another layer, goes through it (PCB-551).
 pub fn to_unfitted(board: &Board, net: usize) -> Vec<(usize, f64)> {
     if !board.parts.iter().any(|q| q.has_attr("dnp") && q.pads.iter().any(|d| d.net == net)) {
         return Vec::new();
@@ -115,13 +117,18 @@ pub fn to_unfitted(board: &Board, net: usize) -> Vec<(usize, f64)> {
     }
     // The pieces left hanging when pads of the kind given hold nothing: ends that reach no other
     // copper and no pad that counts are taken off, again and again.
+    // A piece wholly inside a pad of a part not fitted is that pad: it holds nothing by itself, and
+    // lives as long as a piece that goes out of the pad does.
+    let within = |p: &crate::board::AbsPad, o: &Track| p.layers & (1 << o.layer) != 0 && p.shape.sdf(o.a) <= o.width / 2.0 && p.shape.sdf(o.b) <= o.width / 2.0;
+    let inside: Vec<Option<usize>> = pieces.iter().map(|(_, o)| pads.iter().position(|(p, off)| *off && within(p, o))).collect();
+    let leaves = |i: usize, j: usize| inside[j].is_none() && pads[i].0.holds_end(&pieces[j].1, pieces[j].1.width / 2.0);
     let hanging = |count_unfitted: bool| -> Vec<bool> {
         let counts = |off: bool| count_unfitted || !off;
         let mut alive: Vec<bool> = vec![true; pieces.len()];
         loop {
             let mut changed = false;
             for k in 0..pieces.len() {
-                if !alive[k] {
+                if !alive[k] || inside[k].is_some() {
                     continue;
                 }
                 let t = &pieces[k].1;
@@ -137,9 +144,13 @@ pub fn to_unfitted(board: &Board, net: usize) -> Vec<(usize, f64)> {
                         let tol = o.width.max(t.width) / 2.0 + 1e-6;
                         let near = |q: Pt| q.dist(e) <= tol;
                         let in_pad = || pads.iter().any(|(p, off)| counts(*off) && p.holds_end(o, o.width / 2.0));
-                        j != k && alive[j] && o.layer == t.layer && dist_pt_seg(e, o.a, o.b) <= tol && (!(near(o.a) && near(o.b)) || in_pad())
+                        j != k && alive[j] && inside[j].is_none() && o.layer == t.layer && dist_pt_seg(e, o.a, o.b) <= tol && (!(near(o.a) && near(o.b)) || in_pad())
                     });
                     if other {
+                        return true;
+                    }
+                    // Through a pad of a part not fitted to other copper that leaves it.
+                    if pads.iter().enumerate().any(|(i, (p, off))| *off && p.holds_end(&Track { a: e, b: e, ..t.clone() }, t.width / 2.0) && (0..pieces.len()).any(|j| j != k && alive[j] && leaves(i, j))) {
                         return true;
                     }
                     // Through a via to copper on another layer, or to a pad under it.
@@ -155,6 +166,11 @@ pub fn to_unfitted(board: &Board, net: usize) -> Vec<(usize, f64)> {
             }
             if !changed {
                 break;
+            }
+        }
+        for k in 0..pieces.len() {
+            if let Some(i) = inside[k] {
+                alive[k] = (0..pieces.len()).any(|j| alive[j] && leaves(i, j));
             }
         }
         alive
@@ -619,5 +635,34 @@ mod tests {
         assert_eq!(dead.len(), 1);
         assert!(dead[0].0 == 1 && (dead[0].1 - 10.0).abs() < 1e-6, "{dead:?}");
         assert!((length(&tee, 1, None) - 26.0).abs() < 1e-6, "{}", length(&tee, 1, None));
+        // `line` tells the two apart: the way, and the copper beside it.
+        let told = crate::lines::report(&off, 1, 0, None, 1.0);
+        assert!((told.length - 20.0).abs() < 1e-6 && (told.stubs - 10.0).abs() < 1e-6 && told.via_length.abs() < 1e-6, "{told:?}");
+    }
+
+    /// The line goes from U1 to J1's plated hole on the front, on from there to U2 on the back or
+    /// on the front: J1 is not fitted, but its pad is the way (PCB-551). A stub that ends in the pad
+    /// with a last piece wholly inside it is a stub still.
+    #[test]
+    fn a_way_through_the_pad_of_a_part_not_fitted_counts() {
+        let make = |segs: &[((f64, f64), (f64, f64), &str)]| {
+            let fp = |r: &str, x: f64, y: f64, attr: &str, pad: &str| format!("  (footprint \"pad\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}\" (at 0 -2) (layer \"F.SilkS\")) {attr}\n    (pad \"1\" {pad} (net 1 \"D\")))\n");
+            let smd = "smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"B.Cu\")";
+            let segs: String = segs.iter().map(|(a, b, l)| format!("  (segment (start {} {}) (end {} {}) (width 0.2) (layer \"{l}\") (net 1))\n", a.0, a.1, b.0, b.1)).collect();
+            let text = format!(
+                "(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n  (net 0 \"\") (net 1 \"D\")\n{}{}{}{segs})",
+                fp("U1", 5.0, 5.0, "", smd),
+                fp("U2", 25.0, 5.0, "", smd),
+                fp("J1", 15.0, 5.0, "(attr through_hole dnp)", "thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) (layers \"*.Cu\")"),
+            );
+            crate::kicad::parse(&text).unwrap().0
+        };
+        for on in ["B.Cu", "F.Cu"] {
+            let b = make(&[((5.0, 5.0), (14.5, 5.0), "F.Cu"), ((15.5, 5.0), (25.0, 5.0), on)]);
+            assert!(to_unfitted(&b, 1).is_empty(), "{on}");
+            assert!((length(&b, 1, None) - 19.0).abs() < 1e-6, "{on}");
+        }
+        let b = make(&[((5.0, 5.0), (5.0, 8.0), "F.Cu"), ((5.0, 8.0), (25.0, 8.0), "F.Cu"), ((25.0, 8.0), (25.0, 5.0), "F.Cu"), ((15.0, 8.0), (15.0, 5.3), "F.Cu"), ((15.0, 5.3), (15.0, 5.0), "F.Cu")]);
+        assert!((length(&b, 1, None) - 26.0).abs() < 1e-6, "{:?}", to_unfitted(&b, 1));
     }
 }
