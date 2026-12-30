@@ -892,6 +892,8 @@ struct Run<'b> {
     fixed_map: Option<field::FixedMap>,
     /// The charges' terrain (a trial, PCB-387: PCBCRAFT_FREE_CHARGE).
     terrain: Option<terrain::Terrain>,
+    /// The pours a track of another net would cut.
+    pours: Option<route::Pours>,
     /// The prices of moving copper, as a share of the passes' (less in the rescue).
     price_share: f64,
     /// The layers' costs as the parameters give them: what the layer balance starts from.
@@ -1009,6 +1011,7 @@ impl<'b> Run<'b> {
             polish_from: 0,
             fixed_map: None,
             terrain: None,
+            pours: route::Pours::new(board, params, &roles),
             price_share: 1.0,
             layer_base,
         };
@@ -1309,6 +1312,7 @@ impl<'b> Run<'b> {
             field: None,
             field_weight: self.opts.field_weight,
             terrain: self.terrain.as_ref(),
+            pours: self.pours.as_ref(),
         };
         // The cost round what is fixed, for a link of some length (a trial: PCBCRAFT_FREE_FIELD).
         let field = match &self.fixed_map {
@@ -1473,8 +1477,9 @@ impl<'b> Run<'b> {
     /// What path `k` costs at the costs in force.
     fn cost(&self, k: usize) -> f64 {
         let p = &self.paths[k];
-        let ter = self.terrain.as_ref().map_or(0.0, |t| search::terrain_cost(&self.costs, t, p.net, &p.pts));
-        search::path_cost(&self.costs, &p.pts) + ter + if p.land.is_some() { self.costs.via } else { 0.0 }
+        let ter = self.terrain.as_ref().map_or(0.0, |t| search::added_cost(&self.costs, &|a, b, l, base| t.more(p.net, a, b, l, base), &p.pts));
+        let cut = self.pours.as_ref().map_or(0.0, |t| search::added_cost(&self.costs, &|a, b, l, base| t.more(p.net, a, b, l, base), &p.pts));
+        search::path_cost(&self.costs, &p.pts) + ter + cut + if p.land.is_some() { self.costs.via } else { 0.0 }
     }
 
     /// Layer balance (a trial, GitHub #34): the cost of each layer for tracks from the copper that

@@ -59,11 +59,12 @@ fn a_pour_is_no_longer_shown_when_copper_near_it_changed() {
 }
 
 /// A track goes round another net's supply pour on the layer that is free there, as it would cut
-/// the pour in two (PCB-560); with the weight at 0 pours are left out of account.
+/// the pour in two (PCB-560), with either router (PCB-566); with the weight at 0 pours are left
+/// out of account.
 #[test]
 fn a_track_takes_the_layer_where_it_cuts_no_supply_pour() {
-    use pcbcraft::route::{route, LayerRole, RouteParams};
-    let run = |layer: &str, cut_pour: f64| -> f64 {
+    use pcbcraft::route::{route, LayerRole, RouteParams, RouterKind};
+    let run = |router: RouterKind, layer: &str, cut_pour: f64| -> f64 {
         let text = format!(
             r#"(kicad_pcb (version 20241229) (generator "test")
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -74,12 +75,14 @@ fn a_track_takes_the_layer_where_it_cuts_no_supply_pour() {
   (zone (net 2) (net_name "+5V") (layer "{layer}") (hatch edge 0.5) (fill yes) (polygon (pts (xy 12 -9) (xy 28 -9) (xy 28 9) (xy 12 9)))))"#
         );
         let (mut b, _) = kicad::parse(&text).unwrap();
-        let p = RouteParams { roles: vec![LayerRole::Any, LayerRole::Any], cut_pour, ..Default::default() };
+        let p = RouteParams { roles: vec![LayerRole::Any, LayerRole::Any], cut_pour, router, ..Default::default() };
         route(&mut b, &p, &mut |_, _| true);
         assert!(pcbcraft::drc::check(&b).unconnected.is_empty());
         let l = b.layers.iter().position(|x| x == layer).unwrap();
         b.tracks.iter().filter(|t| t.layer == l).map(|t| (t.a.x.max(t.b.x).min(28.0) - t.a.x.min(t.b.x).max(12.0)).max(0.0)).sum()
     };
-    assert_eq!((run("F.Cu", 1.0), run("B.Cu", 1.0)), (0.0, 0.0));
-    assert!(run("F.Cu", 0.0) + run("B.Cu", 0.0) > 15.0, "the pour is crossed on one of the layers when nothing weighs against it");
+    for router in [RouterKind::Grid, RouterKind::Free] {
+        assert_eq!((run(router, "F.Cu", 1.0), run(router, "B.Cu", 1.0)), (0.0, 0.0));
+        assert!(run(router, "F.Cu", 0.0) + run(router, "B.Cu", 0.0) > 15.0, "the pour is crossed on one of the layers when nothing weighs against it");
+    }
 }

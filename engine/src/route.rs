@@ -1299,6 +1299,9 @@ fn disc(r: f64, g: f64, nx: usize) -> Vec<i64> {
     v
 }
 
+/// The cell of the raster the router off the grid reads pours from, mm.
+const POUR_CELL: f64 = 0.1;
+
 struct Grid {
     nx: usize,
     ny: usize,
@@ -4546,6 +4549,62 @@ fn poured_over(b: &Board, grid: &Grid, keepouts: &[crate::board::Keepout], plane
         }
     }
     out
+}
+
+/// The pours of [`poured_over`] for the router off the grid: how much of a piece of track runs
+/// across another net's.
+pub struct Pours {
+    grid: Grid,
+    map: Vec<u16>,
+    /// Per layer: it has such a pour.
+    on: Vec<bool>,
+    weight: f64,
+}
+
+impl Pours {
+    /// None where no pour counts, or the weight is 0.
+    pub fn new(b: &Board, params: &RouteParams, roles: &[LayerRole]) -> Option<Pours> {
+        let nl = b.layers.len();
+        let bb = b.bbox();
+        // Fine enough for the narrowest neck of a pour; coarser on a very large board.
+        let g = POUR_CELL.max((bb.hi.x - bb.lo.x).max(bb.hi.y - bb.lo.y) / 4000.0);
+        let side = |lo: f64, hi: f64| ((hi - lo) / g).ceil().max(0.0) as usize + 1;
+        let grid = Grid { nx: side(bb.lo.x, bb.hi.x), ny: side(bb.lo.y, bb.hi.y), x0: bb.lo.x, y0: bb.lo.y, g };
+        let plane = grid.nx * grid.ny;
+        let map = poured_over(b, &grid, &b.abs_keepouts(), plane_mask_of(roles), nl, plane, params.cut_pour);
+        if map.is_empty() {
+            return None;
+        }
+        let on = map.chunks(plane).map(|l| l.iter().any(|&c| c != FREE)).collect();
+        Some(Pours { grid, map, on, weight: params.cut_pour })
+    }
+
+    /// The share of a piece of track of `net` that runs across the pours of other nets.
+    pub fn share(&self, net: usize, a: Pt, b: Pt, layer: usize) -> f64 {
+        if !self.on.get(layer).copied().unwrap_or(false) {
+            return 0.0;
+        }
+        let gr = &self.grid;
+        let n = (a.dist(b) / gr.g).ceil().max(1.0) as usize;
+        let own = &self.map[layer * gr.nx * gr.ny..];
+        let across = (0..n)
+            .filter(|&i| {
+                let p = a + (b - a) * ((i as f64 + 0.5) / n as f64);
+                let (x, y) = (((p.x - gr.x0) / gr.g).round(), ((p.y - gr.y0) / gr.g).round());
+                if x < 0.0 || y < 0.0 || x >= gr.nx as f64 || y >= gr.ny as f64 {
+                    return false;
+                }
+                let o = own[y as usize * gr.nx + x as usize];
+                o != FREE && o as usize != net
+            })
+            .count();
+        across as f64 / n as f64
+    }
+
+    /// What the pours add to the cost of a piece of track of cost `base`.
+    pub fn more(&self, net: usize, a: Pt, b: Pt, layer: usize, base: f64) -> f64 {
+        base * self.weight * self.share(net, a, b, layer)
+    }
 }
 
 /// Whether a routing with these parameters leaves the net as it is: a net named to be skipped,
