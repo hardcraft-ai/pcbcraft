@@ -193,6 +193,10 @@ pub struct RouteParams {
     /// other class near by: 1.0 doubles it. 0 ignores the wishes. It counts in stage two only:
     /// first every net gets through, then those that can move apart.
     pub shy: f64,
+    /// How much dearer a step is across the pour of another net on a signal layer: 1.0 doubles
+    /// it, 0 leaves pours out of account. A track there cuts the pour, which has no plane to
+    /// join its halves.
+    pub cut_pour: f64,
     /// Stage two: passes, and the costs it uses.
     pub optimize_passes: usize,
     pub opt_dir_penalty: f64,
@@ -271,6 +275,7 @@ impl Default for RouteParams {
             only_nets: Vec::new(),
             fanout_pitch: 0.8,
             shy: 1.0,
+            cut_pour: 1.0,
             optimize_passes: 3,
             opt_dir_penalty: 0.1,
             opt_via_cost: 6.0,
@@ -543,6 +548,9 @@ pub struct Router {
     /// distance wished, a net within half of it counted twice: the nearer, the dearer. Empty for
     /// a class without wishes.
     wish_t: Vec<Vec<u16>>,
+    /// Whose pour covers each cell on a signal layer, FREE where none does that a track would
+    /// harm. Empty where the board has no such pour.
+    poured: Vec<u16>,
     /// What a wish weighs in the search just now: nothing while the nets still fight for room.
     shy_now: f32,
     hist_t: Vec<f32>,
@@ -2549,6 +2557,7 @@ impl Router {
             laser_edge: laser_edge_cells,
             occ_v: vec![vec![0; plane * vl]; nk],
             wish_t,
+            poured: poured_over(b, &grid, &keepouts, plane_mask, nl, plane, params.cut_pour),
             shy_now: 0.0,
             hist_t: vec![0.0; plane * nl],
             hist_v: vec![0.0; plane],
@@ -2723,6 +2732,7 @@ impl Router {
         }
         // Nets this one should keep apart from make the cells near them dearer.
         let (shy, wished) = (self.shy_now, self.shy_now > 0.0 && !self.wish_t[k].is_empty());
+        let across = !self.poured.is_empty();
         let mut expanded = 0usize;
         while let Some(Reverse((_, n32))) = self.heap.pop() {
             let n = n32 as usize;
@@ -2758,6 +2768,9 @@ impl Router {
                     continue;
                 }
                 let mut cost = mc[d] * (1.0 + self.hist_w * self.hist_t[nn]) * (1.0 + self.pres * occ as f32);
+                if across && self.poured[nn] != FREE && self.poured[nn] != net {
+                    cost *= 1.0 + self.p.cut_pour as f32;
+                }
                 if wished {
                     cost *= 1.0 + shy * self.wish_t[k][nn].min(WISH_MOST) as f32;
                 }
@@ -3887,10 +3900,10 @@ impl Router {
                 let (ol, ov) = self.path_metric(&old_paths);
                 self.ripup(ni);
                 // With the net's own copper out of the maps: what its old way cost in wishes.
-                let ow = self.wish_metric(ni, &old_paths);
+                let ow = self.wish_metric(ni, &old_paths) + self.pour_metric(ni, &old_paths);
                 self.route_net(ni, true);
                 let (nl, nv) = self.path_metric(&self.nets[ni].paths);
-                let nw = self.wish_metric(ni, &self.nets[ni].paths);
+                let nw = self.wish_metric(ni, &self.nets[ni].paths) + self.pour_metric(ni, &self.nets[ni].paths);
                 let new_missing = self.nets[ni].missing;
                 let better = new_missing < old_missing || (new_missing == old_missing && nl + nv as f64 * via_w + nw < ol + ov as f64 * via_w + ow - 1e-6);
                 if better {
@@ -3922,6 +3935,15 @@ impl Router {
         paths.iter().flat_map(|p| &p.nodes).map(|&n| map[n as usize].min(WISH_MOST) as f64).sum::<f64>() * self.shy_now as f64
     }
 
+    /// What a net's way costs in other nets' pours crossed, as the search counts it.
+    fn pour_metric(&self, ni: usize, paths: &[Path]) -> f64 {
+        if self.poured.is_empty() {
+            return 0.0;
+        }
+        let net = self.nets[ni].net as u16;
+        paths.iter().flat_map(|p| &p.nodes).filter(|&&n| self.poured[n as usize] != FREE && self.poured[n as usize] != net).count() as f64 * self.p.cut_pour
+    }
+
     fn pos(&self, node: u32) -> (usize, Pt) {
         let n = node as usize;
         let c = n % self.plane;
@@ -3946,6 +3968,7 @@ impl Router {
             + vv(&self.occ_t)
             + vv(&self.occ_v)
             + vv(&self.wish_t)
+            + v(&self.poured)
             + vv(&self.plane_owner)
             + base
             + v(&self.hist_t)
@@ -4351,6 +4374,7 @@ impl Router {
             occ_t: Vec::new(),
             occ_v: Vec::new(),
             wish_t: Vec::new(),
+            poured: Vec::new(),
             shy_now: 0.0,
             hist_t: Vec::new(),
             hist_v: Vec::new(),
@@ -4496,6 +4520,32 @@ pub fn roles_for(board: &Board, params: &RouteParams) -> Vec<LayerRole> {
 /// The plane layers among `roles`, one bit per copper layer.
 pub fn plane_mask_of(roles: &[LayerRole]) -> u32 {
     (0..roles.len()).filter(|&l| roles[l] == LayerRole::Plane).fold(0u32, |m, l| m | (1 << l))
+}
+
+/// Whose pour covers each cell of the signal layers, for the pours a track would harm: a supply
+/// area with no plane of its net to join what the track cuts apart. A pour over most of the board
+/// (ground on a two-layer board) is crossed everywhere anyway and is left out, as are the pours of
+/// nets a plane layer carries. Empty when there is none.
+fn poured_over(b: &Board, grid: &Grid, keepouts: &[crate::board::Keepout], plane_mask: u32, nl: usize, plane: usize, weight: f64) -> Vec<u16> {
+    let whole = b.bbox().area();
+    let mut zones: Vec<&Zone> = b.zones.iter().filter(|z| z.net != 0 && z.net < ALL as usize && z.layers & !plane_mask != 0 && b.zone_layers(z.net) & plane_mask == 0 && z.area < 0.5 * whole).collect();
+    if weight <= 0.0 || zones.is_empty() {
+        return Vec::new();
+    }
+    zones.sort_by(|a, c| a.priority.cmp(&c.priority).then(c.area.total_cmp(&a.area)));
+    let mut out = vec![FREE; plane * nl];
+    for l in (0..nl).filter(|l| plane_mask & (1 << l) == 0) {
+        let own = &mut out[l * plane..(l + 1) * plane];
+        for z in zones.iter().filter(|z| z.layers & (1 << l) != 0) {
+            for poly in &z.polys {
+                grid.fill(own, poly, z.net as u16);
+            }
+        }
+        for ko in keepouts.iter().filter(|k| k.no_pour && k.layers & (1 << l) != 0) {
+            grid.fill(own, &ko.poly, FREE);
+        }
+    }
+    out
 }
 
 /// Whether a routing with these parameters leaves the net as it is: a net named to be skipped,

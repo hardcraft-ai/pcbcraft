@@ -169,6 +169,7 @@ pub const OPTIONS: &[(&str, &[Opt])] = &[
             ("dir-penalty", true, "how much a track against its layer's direction costs (default 1): higher keeps layers tidier, lower gives shorter tracks"),
             ("layers", true, "the direction of every copper layer, comma separated: h, v, 45, 135, x, any, plane"),
             ("shy", true, "how strongly net classes that wish apart are kept apart (default 1)"),
+            ("cut-pour", true, "how strongly tracks keep off another net's supply pour on a signal layer (default 1)"),
             ("passes", true, "rounds of stage two, the tidying (default 3; 0 leaves the tracks as stage one laid them)"),
             ("no-centre", false, "tracks are not slid to the middle of the gaps they pass through"),
             ("no-axial", false, "tracks may come into pads from the side or at a slant; by default they are laid again to leave a pad from its middle along its length, where there is room"),
@@ -280,6 +281,7 @@ pub fn apply_route(p: &mut RouteParams, board: &mut Board, opts: &[(String, Opti
                 }
             }
             "shy" => p.shy = number(name, v)?.max(0.0),
+            "cut-pour" => p.cut_pour = number(name, v)?.max(0.0),
             "passes" => p.optimize_passes = number(name, v)? as usize,
             "no-centre" => p.centre = false,
             "no-axial" => p.axial = false,

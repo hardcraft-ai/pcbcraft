@@ -57,3 +57,29 @@ fn a_pour_is_no_longer_shown_when_copper_near_it_changed() {
     // The board keeps it, for the save that decides.
     assert_eq!(b.zones[0].fills.len(), 1);
 }
+
+/// A track goes round another net's supply pour on the layer that is free there, as it would cut
+/// the pour in two (PCB-560); with the weight at 0 pours are left out of account.
+#[test]
+fn a_track_takes_the_layer_where_it_cuts_no_supply_pour() {
+    use pcbcraft::route::{route, LayerRole, RouteParams};
+    let run = |layer: &str, cut_pour: f64| -> f64 {
+        let text = format!(
+            r#"(kicad_pcb (version 20241229) (generator "test")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "SIG") (net 2 "+5V")
+  (gr_rect (start -5 -10) (end 45 10) (layer "Edge.Cuts") (stroke (width 0.05)))
+  (footprint "tp" (layer "F.Cu") (at 0 0) (property "Reference" "TP1") (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net 1 "SIG")))
+  (footprint "tp" (layer "F.Cu") (at 40 0) (property "Reference" "TP2") (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net 1 "SIG")))
+  (zone (net 2) (net_name "+5V") (layer "{layer}") (hatch edge 0.5) (fill yes) (polygon (pts (xy 12 -9) (xy 28 -9) (xy 28 9) (xy 12 9)))))"#
+        );
+        let (mut b, _) = kicad::parse(&text).unwrap();
+        let p = RouteParams { roles: vec![LayerRole::Any, LayerRole::Any], cut_pour, ..Default::default() };
+        route(&mut b, &p, &mut |_, _| true);
+        assert!(pcbcraft::drc::check(&b).unconnected.is_empty());
+        let l = b.layers.iter().position(|x| x == layer).unwrap();
+        b.tracks.iter().filter(|t| t.layer == l).map(|t| (t.a.x.max(t.b.x).min(28.0) - t.a.x.min(t.b.x).max(12.0)).max(0.0)).sum()
+    };
+    assert_eq!((run("F.Cu", 1.0), run("B.Cu", 1.0)), (0.0, 0.0));
+    assert!(run("F.Cu", 0.0) + run("B.Cu", 0.0) > 15.0, "the pour is crossed on one of the layers when nothing weighs against it");
+}
