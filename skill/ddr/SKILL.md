@@ -57,9 +57,39 @@ The memory goes as close to the processor as the courtyards and the decoupling a
 lanes face the processor's DDR balls: the shorter the lanes, the less there is to match. Lock the two once they
 stand (`pcbcraft lock`), so that a later placing does not move them.
 
+## Routing: all of it in one run first
+
+Route the memory before the rest of the board, while the ball fields are empty: a plain track or a via of another
+net between the balls closes the way of a whole byte. Then try the simple thing first, on a copy: every DDR net in
+one `--link`, the strobes and the clock with them. The router settles among them who gives way, which no order
+chosen by hand does.
+
+```sh
+pcbcraft route BOARD --link /DDR_DQ0,/DDR_DQ1,…,/DDR_DQS0_P,/DDR_DQS0_N,…,/DDR_CK_P,/DDR_CK_N,/DDR_A0,…,/DDR_ODT -o one.kicad_pcb
+pcbcraft tune one.kicad_pcb -o tuned.kicad_pcb
+pcbcraft check tuned.kicad_pcb --json     # "unconnected", "skew" and "against": the lines of the plain check are cut short
+```
+
+Judge it by three things, not by the open links alone:
+
+- **Open links** of the DDR nets.
+- **Lengths** after `tune`: how many nets are outside their window still, and which way. Many too long in one byte
+  mean a strobe that came out shorter than its data: it is the strobe that wants a longer way.
+- **The pairs**: `--link` lays the two lines of a pair each for itself. Look whether they run side by side
+  (`pcbcraft render`); a clock that does not is laid anew with `--pair`.
+
+What this gave on one board (a processor with a 0.8 mm ball field and one 16-bit DDR3L chip, six layers, nothing
+else routed): the one run left one signal net open in 16 s, the groups one after another below left seven to
+twelve. But after `tune` 18 of its nets were still outside their windows, and laying the clock, or the clock and the
+strobes, as pairs first left the clock's resistors and one strobe line open. So the one run is where to start, not
+a finished memory: keep it when what is left can be put right by hand or net by net, and go on group by group
+where a byte or the address group does not come within its window. With the rest of the board's copper in place it left
+five open, the groups more than twenty: another reason to route the memory first.
+
 ## Routing, group by group
 
-Lay each group along a corridor of its own, named so that every later routing of the board lays it first:
+Where the one run does not do, lay each group along a corridor of its own, named so that every later routing of the
+board lays it first:
 
 ```sh
 pcbcraft route BOARD --pair /DDR_CK_P,/DDR_CK_N
