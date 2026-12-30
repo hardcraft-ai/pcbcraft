@@ -12324,12 +12324,25 @@ fn tune_cmd(argv: &[String]) -> Result<bool, String> {
             all = false;
         }
     }
-    let mut held_bumps = 0;
-    for (k, (class, g)) in against.iter().enumerate() {
-        if a.get("match").is_some() && !only_against.contains(&k) {
-            continue;
+    // Each group once, though the rules may name it twice.
+    let mut held: Vec<&(String, pcbcraft::classes::Against)> = Vec::new();
+    for (k, x) in against.iter().enumerate() {
+        if (a.get("match").is_none() || only_against.contains(&k)) && !held.contains(&x) {
+            held.push(x);
         }
-        let t = tune::tune_against(&mut b, g, stack.as_ref(), &p);
+    }
+    // The clocks that stay as they are: those of the groups --match leaves out, and those not joined
+    // yet, whose length is not known.
+    let mut keep: Vec<String> = against.iter().filter(|x| !held.contains(x)).flat_map(|x| x.1.clock.clone()).collect();
+    keep.extend(open.iter().map(|&i| b.nets[i].clone()));
+    let groups: Vec<pcbcraft::classes::Against> = held.iter().map(|x| x.1.clone()).collect();
+    let (tuned, raised) = tune::tune_all_against(&mut b, &groups, &matches, &keep, stack.as_ref(), &p);
+    for r in &raised {
+        let nets: Vec<String> = r.clock.iter().zip(r.before.iter().zip(&r.after)).map(|(n, (x, y))| format!("{n} {x:.2} -> {y:.2}")).collect();
+        println!("  clock      {} mm ({} bumps): longer, as nets held against it are; {} net(s) outside their window instead of {}", nets.join(", "), r.bumps, r.outside.1, r.outside.0);
+    }
+    let mut held_bumps: usize = raised.iter().map(|r| r.bumps).sum();
+    for ((class, _), t) in held.iter().zip(&tuned) {
         held_bumps += t.bumps;
         if !t.missing.is_empty() {
             println!("  no track   {}: nothing to hold against the clock ({class})", t.missing.join(", "));

@@ -598,6 +598,52 @@ fn lengths_held_against_a_clock_are_written_read_back_and_tuned_into_its_window(
     assert_eq!((after.violations.len(), after.missing_links()), (before.violations.len(), before.missing_links()));
 }
 
+/// A clock shorter than the nets held against it is made longer, as tune shortens nothing (PCB-562):
+/// only where that leaves fewer of them outside their window, its pair together, and never a clock
+/// that is to be kept.
+#[test]
+fn a_clock_shorter_than_its_nets_is_made_longer_where_that_brings_them_in() {
+    // Straight tracks 5 mm apart, one net each, between two pads; the last two locked or not.
+    let lengths = [("CK_P", 20.0), ("CK_N", 20.1), ("D0", 26.0), ("D1", 19.5), ("D2", 19.6)];
+    let make = |lock: bool| {
+        let mut nets = String::from("  (net 0 \"\")\n");
+        let mut body = String::new();
+        for (k, (name, l)) in lengths.iter().enumerate() {
+            let (n, y) = (k + 1, 5.0 + 5.0 * k as f64);
+            nets += &format!("  (net {n} \"{name}\")\n");
+            for (r, x) in [("A", 5.0), ("B", 5.0 + l)] {
+                body += &format!("  (footprint \"pad\" (layer \"F.Cu\") (at {x} {y}) (property \"Reference\" \"{r}{n}\" (at 0 -2) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\" \"F.Mask\") (net {n} \"{name}\")))\n");
+            }
+            let locked = if lock && k > 2 { "(locked yes) " } else { "" };
+            body += &format!("  (segment (start 5 {y}) (end {} {y}) (width 0.2) {locked}(layer \"F.Cu\") (net {n}))\n", 5.0 + l);
+        }
+        let text = format!("(kicad_pcb (version 20241229) (generator \"test\")\n  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n{nets}  (gr_rect (start 0 0) (end 40 32) (layer \"Edge.Cuts\"))\n{body})");
+        kicad::parse(&text).unwrap().0
+    };
+    let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let group = classes::Against { nets: names(&["D0", "D1", "D2"]), clock: names(&["CK_P", "CK_N"]), from: -1.0, to: 0.5 };
+    let pair = classes::Match { nets: names(&["CK_P", "CK_N"]), within: 0.2 };
+    let run = |b: &mut Board, keep: &[String]| tune::tune_all_against(b, &[group.clone()], &[pair.clone()], keep, None, &TuneParams::default());
+
+    let mut b = make(false);
+    let before = drc::check(&b);
+    let (t, raised) = run(&mut b, &[]);
+    assert_eq!(raised.len(), 1, "{t:?}");
+    assert_eq!(raised[0].outside, (1, 0), "{raised:?}");
+    assert!((raised[0].after[0] - raised[0].after[1]).abs() <= 0.2 + 1e-6 && raised[0].after[0] < 25.7, "{raised:?}");
+    assert!(t[0].ok(), "{t:?}");
+    assert_eq!(drc::check(&b).violations.len(), before.violations.len());
+
+    // The others cannot follow: one net outside is better than two.
+    let mut b = make(true);
+    let (t, raised) = run(&mut b, &[]);
+    assert!(raised.is_empty() && t[0].outside().len() == 1 && (t[0].clock - 20.0).abs() < 1e-6, "{t:?} {raised:?}");
+
+    let mut b = make(false);
+    let (t, raised) = run(&mut b, &names(&["CK_N"]));
+    assert!(raised.is_empty() && (t[0].clock - 20.0).abs() < 1e-6, "{t:?} {raised:?}");
+}
+
 #[test]
 fn a_class_for_one_run_takes_the_rules_of_its_class_and_is_gone_after() {
     use pcbcraft::board::{Board, NetClass};

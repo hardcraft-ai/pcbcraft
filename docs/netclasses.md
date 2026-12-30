@@ -283,6 +283,11 @@ named `open`: its length is of the copper laid so far, so route it first. Meande
 written over the board; each new fault is named with its place, and with `-o OUT` the board goes to OUT anyway for a
 look (the command then ends with 1).
 
+Nets held against a clock (`against`) are lengthened into their window beside it. Tune shortens nothing, so where some
+are longer than the window allows, the clock itself is tried longer, its pair together, and kept so where fewer nets are
+left outside, counted over every group held against that clock. The line `clock` names it. A clock not joined yet, or
+one that also holds a group `--match` leaves out, is left as it is.
+
 A length is the tracks of the net and, through every via, the height between the layers its tracks meet there, the
 way KiCad counts it.
 

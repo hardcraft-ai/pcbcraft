@@ -362,10 +362,13 @@ pub fn tune_against(board: &mut Board, g: &crate::classes::Against, stack: Optio
     let mut bumps = 0;
     if clock.is_finite() {
         let (lo, hi) = (clock + g.from, clock + g.to);
+        // A little below the top: the file rounds every corner, and a net tuned to the very top
+        // reads as past it from there.
+        let aim = hi - (0.05 * (g.to - g.from)).clamp(0.0, 0.02);
         for (k, i) in ids.iter().enumerate() {
             let Some(i) = *i else { continue };
             if before[k] < lo - 1e-6 {
-                let (n, b) = fit(board, i, hi, g.to - g.from, stack, p);
+                let (n, b) = fit(board, i, aim, g.to - g.from, stack, p);
                 if length(&b, i, stack) <= hi + 1e-6 {
                     bumps += n;
                     *board = b;
@@ -375,6 +378,113 @@ pub fn tune_against(board: &mut Board, g: &crate::classes::Against, stack: Optio
     }
     let after: Vec<f64> = ids.iter().map(|i| i.map(|i| length(board, i, stack)).unwrap_or(0.0)).collect();
     TunedAgainst { nets: g.nets.clone(), clock: if clock.is_finite() { clock } else { 0.0 }, from: g.from, to: g.to, before, after, bumps, missing }
+}
+
+/// A clock made longer because nets held against it are longer than its window allows.
+#[derive(Clone, Debug)]
+pub struct Raised {
+    pub clock: Vec<String>,
+    pub before: Vec<f64>,
+    pub after: Vec<f64>,
+    pub bumps: usize,
+    /// Nets outside their windows with the clock as it was, and with it longer, everything
+    /// tuned as far as there is room both times.
+    pub outside: (usize, usize),
+}
+
+/// The most lengths tried for one clock.
+const CLOCK_TRIES: usize = 8;
+
+/// Tune every group held against a clock (PCB-562). Tune does not shorten, so where nets are
+/// longer than their clock allows, the clock may be what is short: its nets are tried at the
+/// lengths that would take in one after another of the long ones, all the groups that hang on it
+/// tuned again each time, and the longer clock is kept only where fewer nets are left outside. The
+/// matches that hold the clock's nets (a pair's two tracks) hold after as before. A clock with a net
+/// in `keep` is left as it is: one not joined yet, or one that holds nets not tuned here.
+pub fn tune_all_against(board: &mut Board, groups: &[crate::classes::Against], matches: &[Match], keep: &[String], stack: Option<&Stackup>, p: &TuneParams) -> (Vec<TunedAgainst>, Vec<Raised>) {
+    let mut raised = Vec::new();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for g in groups.iter().filter(|g| !g.clock.iter().any(|n| keep.contains(n))) {
+        let mut clock = g.clock.clone();
+        clock.sort();
+        clock.dedup();
+        if !seen.contains(&clock) {
+            seen.push(clock.clone());
+            raised.extend(raise_clock(board, &clock, groups, matches, stack, p));
+        }
+    }
+    (groups.iter().map(|g| tune_against(board, g, stack, p)).collect(), raised)
+}
+
+/// The clock's nets made longer where that leaves fewer nets outside their windows.
+fn raise_clock(board: &mut Board, clock: &[String], groups: &[crate::classes::Against], matches: &[Match], stack: Option<&Stackup>, p: &TuneParams) -> Option<Raised> {
+    let id = |n: &str| board.nets.iter().position(|x| x == n).filter(|&i| board.tracks.iter().any(|t| t.net == i));
+    let ids: Vec<usize> = clock.iter().filter_map(|n| id(n)).collect();
+    if ids.is_empty() || ids.len() < clock.len() {
+        return None;
+    }
+    let before: Vec<f64> = ids.iter().map(|&i| length(board, i, stack)).collect();
+    let now = before.iter().cloned().fold(f64::INFINITY, f64::min);
+    // Every group a longer clock changes something for: held against one of its nets, or holding
+    // one of them against another clock. Each once, however many times it is asked for.
+    let mut on: Vec<&crate::classes::Against> = Vec::new();
+    for g in groups {
+        if g.clock.iter().chain(&g.nets).any(|n| clock.contains(n)) && !on.contains(&g) {
+            on.push(g);
+        }
+    }
+    // The clock's length each net that is too long would need.
+    let mut wants: Vec<f64> = Vec::new();
+    for g in on.iter().filter(|g| g.clock.iter().any(|n| clock.contains(n))) {
+        wants.extend(g.nets.iter().filter_map(|n| id(n)).map(|i| length(board, i, stack) - g.to).filter(|&w| w > now + 1e-6));
+    }
+    wants.sort_by(f64::total_cmp);
+    wants.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+    if wants.is_empty() {
+        return None;
+    }
+    // Spread over the whole range where there are more than are tried, the longest among them.
+    let n = wants.len();
+    if n > CLOCK_TRIES {
+        wants = (1..=CLOCK_TRIES).map(|k| wants[k * n / CLOCK_TRIES - 1]).collect();
+    }
+    let outside = |b: &Board| {
+        let mut b = b.clone();
+        on.iter().map(|g| tune_against(&mut b, g, stack, p).outside().len()).sum::<usize>()
+    };
+    // How far apart a match's nets are, None where one of them has no track.
+    let spread = |b: &Board, m: &Match| {
+        let lens: Option<Vec<f64>> = m.nets.iter().map(|n| id(n).map(|i| length(b, i, stack))).collect();
+        lens.map(|l| l.iter().cloned().fold(f64::MIN, f64::max) - l.iter().cloned().fold(f64::MAX, f64::min))
+    };
+    let was = outside(board);
+    let mut best: Option<(usize, usize, Board)> = None;
+    for want in wants {
+        let mut trial = board.clone();
+        let mut bumps = 0;
+        for &i in &ids {
+            // A little over: fit stops within 0.05 mm of what it is asked for.
+            let (n, b) = fit(&trial, i, want + 0.06, 0.2, stack, p);
+            bumps += n;
+            trial = b;
+        }
+        let holds = ids.iter().all(|&i| length(&trial, i, stack) >= want - 1e-6)
+            && matches.iter().filter(|m| m.nets.iter().any(|n| clock.contains(n))).all(|m| match (spread(board, m), spread(&trial, m)) {
+                (Some(x), Some(y)) => y <= m.within.max(x) + 1e-6,
+                _ => true,
+            });
+        if !holds {
+            continue;
+        }
+        let left = outside(&trial);
+        if left < best.as_ref().map_or(was, |b| b.0) {
+            best = Some((left, bumps, trial));
+        }
+    }
+    let (left, bumps, trial) = best?;
+    let after = ids.iter().map(|&i| length(&trial, i, stack)).collect();
+    *board = trial;
+    Some(Raised { clock: clock.to_vec(), before, after, bumps, outside: (was, left) })
 }
 
 /// Bring the nets of every match to the length of its longest. A net that another, tighter
@@ -451,7 +561,7 @@ fn fit(board: &Board, i: usize, longest: f64, within: f64, stack: Option<&Stacku
         let mut trial = board.clone();
         let mut laid = 0;
         // More than once: what one pass could not place whole, the next adds on other runs.
-        for _ in 0..3 {
+        for _ in 0..6 {
             let short = longest - length(&trial, i, stack);
             if short <= (within / 4.0).max(0.05) {
                 break;
