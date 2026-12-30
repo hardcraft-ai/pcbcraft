@@ -894,6 +894,8 @@ struct Run<'b> {
     terrain: Option<terrain::Terrain>,
     /// The pours a track of another net would cut.
     pours: Option<route::Pours>,
+    /// The rescue is on: getting through comes before going round pours.
+    links_first: bool,
     /// The prices of moving copper, as a share of the passes' (less in the rescue).
     price_share: f64,
     /// The layers' costs as the parameters give them: what the layer balance starts from.
@@ -1012,6 +1014,7 @@ impl<'b> Run<'b> {
             fixed_map: None,
             terrain: None,
             pours: route::Pours::new(board, params, &roles),
+            links_first: false,
             price_share: 1.0,
             layer_base,
         };
@@ -1312,7 +1315,9 @@ impl<'b> Run<'b> {
             field: None,
             field_weight: self.opts.field_weight,
             terrain: self.terrain.as_ref(),
-            pours: self.pours.as_ref(),
+            // A net whose search ran out once is first of all to get through, as in the rescue;
+            // the polish weighs the pours for every net again.
+            pours: self.pours.as_ref().filter(|_| self.polish_from > 0 || !(self.links_first || self.budget.contains_key(&net))),
         };
         // The cost round what is fixed, for a link of some length (a trial: PCBCRAFT_FREE_FIELD).
         let field = match &self.fixed_map {
@@ -2204,6 +2209,7 @@ impl<'b> Run<'b> {
         }
         let limits = (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight);
         (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = (searches, depth, price, weight);
+        self.links_first = true;
         let spent0 = self.prof.casts + self.prof.via_casts;
         let over = |r: &Run| r.prof.casts + r.prof.via_casts >= spent0 + casts;
         let found0 = self.prof.found;
@@ -2237,6 +2243,7 @@ impl<'b> Run<'b> {
         let now = [self.prof.searches, self.prof.failed_budget, self.prof.transactions, self.prof.rollbacks];
         self.prof.rescue_spent = [now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3]];
         (self.tx_searches, self.cascade_depth, self.price_share, self.costs.weight) = limits;
+        self.links_first = false;
         let found = self.prof.found - found0;
         self.report(cb, t0, "rescue", 1, found);
     }
