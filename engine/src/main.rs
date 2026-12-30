@@ -232,14 +232,17 @@ pcbcraft: automatic placement and routing for KiCad boards
   pcbcraft update BOARD [--schematic SCH] [--apply] [-o OUT]
                                            a changed schematic into a placed and routed board, as KiCad's
                                            Update PCB from Schematic: values, footprints (exchanged in
-                                           place), pads onto other nets, nets renamed (their copper stays),
+                                           place), pads onto other nets, nets renamed (most of a net's pads
+                                           go to one new name: its copper stays),
                                            parts new (beside the board) or gone, parts the symbol says are
                                            not populated or kept out of the BOM, symbols moved to another
                                            sheet (the footprint's link follows; renamed nets take their
                                            class patterns and names in the project's JSON files along).
                                            Without --apply only the
                                            list. With it the copper that ends in a changed pad is taken up
-                                           and its nets are left open for route --link; the rest stays
+                                           and its nets are left open for route --link; the rest stays.
+                                           pcbcraft try update BOARD does it on a copy and tells what
+                                           would change
   pcbcraft info   BOARD                    what is on the board, and its make-up: thickness, vias tented
                                            or open, each copper layer's role, routing direction and zones,
                                            the net classes, the habits that change routing
@@ -7504,6 +7507,10 @@ fn try_cmd(argv: &[String]) -> Result<bool, String> {
     let bi = bi.filter(|&i| i == 0).ok_or("pcbcraft try COMMAND BOARD ARGS…: the board comes right after the command")?;
     let probe = Args { pos: vec![rest[bi].clone()], opts: HashMap::new() };
     let board = probe.board()?;
+    // An update writes the names into the project's own files too, which a copy taken over does not.
+    if cmd == "update" && keep {
+        return Err("try update --keep: once the trial is right, run it itself: pcbcraft update BOARD --apply".into());
+    }
     let tmp = std::env::temp_dir().join(format!("pcbcraft-try-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let copy = tmp.join("board.kicad_pcb");
@@ -7526,6 +7533,17 @@ fn try_cmd(argv: &[String]) -> Result<bool, String> {
             continue;
         }
         args.push(if k == bi { copy.to_string_lossy().to_string() } else { w.clone() });
+    }
+    // The schematic stays where it is, with its sheets and its project's libraries.
+    if cmd == "update" {
+        if !args.iter().any(|w| w == "--schematic") {
+            let sch = board.with_extension("kicad_sch");
+            let sch = std::fs::canonicalize(&sch).unwrap_or(sch);
+            args.extend(["--schematic".to_string(), sch.to_string_lossy().to_string()]);
+        }
+        if !args.iter().any(|w| w == "--apply") {
+            args.push("--apply".to_string());
+        }
     }
     args.extend(["-o".to_string(), out.to_string_lossy().to_string()]);
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -7565,7 +7583,7 @@ fn try_cmd(argv: &[String]) -> Result<bool, String> {
         save_point(&board, cmd, "kept from try", Json::Null, project::characterize(&after, &ca))?;
         println!("kept       the result is the board now");
     } else {
-        println!("kept       nothing; run it again with --keep to take it");
+        println!("kept       nothing; {}", if cmd == "update" { "pcbcraft update BOARD --apply takes it" } else { "run it again with --keep to take it" });
     }
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(errs(&ca) <= errs(&cb) && open(&ca) <= open(&cb))
@@ -8051,7 +8069,7 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
         _ => None,
     }).collect();
     if !apply {
-        for l in pcbcraft::update::carry_names(&path, &renames, false)? {
+        for l in pcbcraft::update::carry_names(&path, &renames, &plan.living, false)? {
             println!("  {l}");
         }
         println!("next       --apply writes them; the copper that ends in a changed pad is taken up and its nets left open");
@@ -8061,7 +8079,7 @@ fn update_cmd(argv: &[String]) -> Result<bool, String> {
     // The project's files follow the names when the board written is the project's own.
     let mut b = b;
     if out == path && !renames.is_empty() {
-        for l in pcbcraft::update::carry_names(&path, &renames, true)? {
+        for l in pcbcraft::update::carry_names(&path, &renames, &plan.living, true)? {
             println!("  {l}");
         }
         // The classes as the project now has them, for the check.

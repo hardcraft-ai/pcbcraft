@@ -650,7 +650,8 @@ errors). Show the change with `pcbcraft diff` before it is committed.
 ## The schematic changed after routing
 
 Do not make the board anew. `pcbcraft update BOARD` lists what differs from the schematic in the board's terms; show
-the list to the user. `pcbcraft update BOARD --apply` writes it, takes up the copper of the changed pads only as far as the nearest via or
+the list to the user. A net most of whose pads go to one new name is renamed and keeps its copper, though a pin
+left it. `pcbcraft try update BOARD` does the whole of it on a copy and tells the copper and links it would cost. `pcbcraft update BOARD --apply` writes it, takes up the copper of the changed pads only as far as the nearest via or
 junction (the run beyond, shaped by hand perhaps, stays) and names the nets it opened on its `next` line;
 `pcbcraft route BOARD --link NET …` with exactly those, then `fill`, `check`. A change it could not make (a footprint in
 no library, a part on the back) is a `not done` line, the part and its copper stay, and the exit code is not 0. A new part waits

@@ -21,8 +21,8 @@ pub enum Change {
     Footprint { part: String, from: String, to: String },
     /// A pad onto another net; an empty name is no net.
     PadNet { part: String, pad: String, from: String, to: String },
-    /// Every pad of a net goes to one new name that the board does not have: the net is renamed
-    /// and its copper stays.
+    /// Most pads of a net go to one new name that the board does not have: the net is renamed and
+    /// its copper stays. The pads that do not go along are changes of their own.
     Rename { from: String, to: String },
     Added { part: String, footprint: String },
     Removed { part: String },
@@ -70,6 +70,8 @@ pub struct Plan {
     /// Changes that could not be written (a footprint in no library, a part on the back): the
     /// part stays as it was, and so does its copper.
     pub skipped: Vec<Change>,
+    /// Of the renamed nets, the old names the schematic still has for another net.
+    pub living: Vec<String>,
 }
 
 /// What writing the plan did to the copper.
@@ -154,21 +156,58 @@ pub fn plan(board: &Board, netlist: &Sx) -> Plan {
             }
         }
     }
-    // A net whose every pad goes to one new name the board does not have is renamed.
-    let mut renamed: Vec<(String, String)> = Vec::new();
-    for net in board.nets.iter().skip(1) {
-        let mine: Vec<&Change> = pad_changes.iter().filter(|c| matches!(c, Change::PadNet { from, .. } if from == net)).collect();
-        let all = board.parts.iter().flat_map(|q| q.pads.iter()).filter(|pd| board.net_name(pd.net) == net && !pd.name.is_empty()).count();
-        if mine.is_empty() || mine.len() != all {
-            continue;
-        }
-        let Change::PadNet { to, .. } = mine[0] else { continue };
-        let one = mine.iter().all(|c| matches!(c, Change::PadNet { to: t, .. } if t == to));
-        if one && !to.is_empty() && board.net_id(to).is_none() && !renamed.iter().any(|x| &x.1 == to) {
-            renamed.push((net.clone(), to.clone()));
+    // A net most of whose pads go to one new name the board does not have is renamed: a rail that
+    // got another name while one pin left it is still that rail, and its copper stays (PCB-545).
+    // Each pad has a say by what the schematic wants of it, those of an exchanged footprint too.
+    let mut says: Vec<HashMap<&str, usize>> = vec![HashMap::new(); board.nets.len()];
+    for part in board.parts.iter().filter(|q| syms.contains_key(&q.refdes)) {
+        for pd in part.pads.iter().filter(|pd| !pd.name.is_empty() && pd.net != NO_NET) {
+            let want = pins.get(&(part.refdes.clone(), pd.name.clone())).map(String::as_str).unwrap_or("");
+            if let Some(v) = says.get_mut(pd.net) {
+                *v.entry(want).or_default() += 1;
+            }
         }
     }
-    pad_changes.retain(|c| !matches!(c, Change::PadNet { from, .. } if renamed.iter().any(|x| &x.0 == from)));
+    // A name the table still holds, with nothing on it, is free to take.
+    let used = |n: usize| board.parts.iter().any(|q| q.pads.iter().any(|d| d.net == n)) || board.tracks.iter().any(|t| t.net == n) || board.vias.iter().any(|v| v.net == n) || board.zones.iter().any(|z| z.net == n);
+    let mut wishes: Vec<(usize, usize, &str)> = Vec::new(); // (pads, net, new name)
+    for (net, votes) in says.iter().enumerate().skip(1) {
+        let all: usize = votes.values().sum();
+        let Some((&to, &n)) = votes.iter().find(|(_, n)| 2 * **n > all) else { continue };
+        if !to.is_empty() && to != board.net_name(net) && !board.net_id(to).is_some_and(used) {
+            wishes.push((n, net, to));
+        }
+    }
+    // Two nets that become one: the larger keeps its copper under the new name.
+    wishes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    for (_, net, to) in wishes {
+        if !renamed.iter().any(|x| x.1 == to) {
+            renamed.push((board.net_name(net).to_string(), to.to_string()));
+        }
+    }
+    renamed.sort_by_key(|x| board.net_id(&x.0));
+    pad_changes.retain(|c| !matches!(c, Change::PadNet { from, to, .. } if renamed.iter().any(|x| &x.0 == from && &x.1 == to)));
+    for c in pad_changes.iter_mut() {
+        if let Change::PadNet { from, .. } = c {
+            if let Some(x) = renamed.iter().find(|x| &x.0 == from) {
+                *from = x.1.clone();
+            }
+        }
+    }
+    // The pads that stay on the old name leave the renamed net.
+    let exchanged: Vec<&String> = p.changes.iter().filter_map(|c| if let Change::Footprint { part, .. } = c { Some(part) } else { None }).collect();
+    for part in board.parts.iter().filter(|q| syms.contains_key(&q.refdes) && !exchanged.contains(&&q.refdes)) {
+        for pd in part.pads.iter().filter(|pd| !pd.name.is_empty()) {
+            let have = board.net_name(pd.net);
+            if let Some(x) = renamed.iter().find(|x| x.0 == have) {
+                if pins.get(&(part.refdes.clone(), pd.name.clone())).is_some_and(|w| w == have) {
+                    pad_changes.push(Change::PadNet { part: part.refdes.clone(), pad: pd.name.clone(), from: x.1.clone(), to: have.to_string() });
+                }
+            }
+        }
+    }
+    p.living = renamed.iter().map(|x| x.0.clone()).filter(|from| pins.values().any(|n| n == from)).collect();
     p.changes.extend(renamed.into_iter().map(|(from, to)| Change::Rename { from, to }));
     p.changes.extend(pad_changes);
     let mut new: Vec<&String> = syms.keys().filter(|r| !board.parts.iter().any(|q| &q.refdes == *r)).collect();
@@ -239,11 +278,21 @@ pub fn write(doc: &mut Doc, board: &Board, plan: &mut Plan, netlist: &Sx, path: 
                     }
                     return;
                 }
+                if node.head() == "net_name" && node.text(1) == Some(from) {
+                    if let Some(v) = node.items_mut() {
+                        v[1] = Sx::str(to);
+                    }
+                    return;
+                }
                 if let Some(v) = node.items_mut() {
                     for c in v.iter_mut() {
                         rename(c, from, to);
                     }
                 }
+            }
+            // The new name may stand in the table with nothing on it.
+            if let Some(v) = doc.root.items_mut() {
+                v.retain(|n| !(n.head() == "net" && n.text(2) == Some(to.as_str())));
             }
             rename(&mut doc.root, from, to);
         }
@@ -443,7 +492,9 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
         })
         .collect();
     for ap in &hit {
-        nets.push(before.net_name(ap.net).to_string());
+        // By the name its copper has now.
+        let name = before.net_name(ap.net);
+        nets.push(plan.changes.iter().find_map(|c| if let Change::Rename { from, to } = c { (from == name).then(|| to.clone()) } else { None }).unwrap_or(name.to_string()));
     }
     for c in &plan.changes {
         if let Change::PadNet { to, .. } = c {
@@ -478,6 +529,16 @@ pub fn take_up(before: &Board, now: &mut Board, plan: &Plan) -> Done {
     // its new track's way. What is left of that way and leads nowhere goes below.
     let hit: Vec<crate::board::AbsPad> = hit.into_iter().cloned().collect();
     drc::take_up_runs(now, &drc::TakeUp { pads: &hit, any_net: true, nets: &ids, orphan_vias: true, ..Default::default() });
+    // What ran past or over a changed pad as copper of its own net is another net's now, and may
+    // stand too near it.
+    let near: Vec<usize> = (0..now.tracks.len())
+        .filter(|&i| {
+            let t = &now.tracks[i];
+            !t.locked && ids.contains(&t.net) && changed.iter().any(|ap| ap.net != t.net && ap.layers & (1 << t.layer) != 0 && ap.shape.dist_seg(t.a, t.b) - t.width / 2.0 < now.pad_gap(t.net, ap) - 1e-6)
+        })
+        .collect();
+    let mut k = 0..now.tracks.len();
+    now.tracks.retain(|_| !k.next().is_some_and(|i| near.contains(&i)));
     // A net that no longer has two pads joins nothing: its copper goes, unless a zone of it is
     // there (GitHub #21). And what is left of the nets touched and leads nowhere goes too, the
     // whole way back, not only the piece at the pad.
@@ -511,7 +572,11 @@ pub fn update(path: &Path, schematic: &Path, apply: bool) -> Result<(Board, Doc,
     if !apply || p.changes.is_empty() {
         return Ok((board, doc, p, Done::default()));
     }
-    write(&mut doc, &board, &mut p, &netlist, path)?;
+    // The project whose footprint libraries count: the board's own, or the schematic's for a board
+    // that stands somewhere without one (a copy to try on).
+    let has_table = |f: &Path| f.with_file_name("fp-lib-table").exists();
+    let home = if !has_table(path) && has_table(schematic) { schematic } else { path };
+    write(&mut doc, &board, &mut p, &netlist, home)?;
     // The fields of the symbols too (values among them), as KiCad's update brings them.
     import::sync_fields(&mut doc.root, schematic, &[])?;
     // And the design variants, which the schematic holds for KiCad (and the footprints a new
@@ -532,8 +597,10 @@ fn under_sheet(pat: &str, from: &str, to: &str) -> Option<String> {
 /// (a pattern of the old name alone is written for the new one; a wider pattern that no longer
 /// takes the net gets the new name beside it), the classes assigned outright, and every JSON file
 /// beside the board that names nets (classes.json, measuring points, logic analyser headers).
+/// An old name in `living` is another net's now: there the new name goes beside it in the classes,
+/// and the other files are only told of, since either net may be meant.
 /// With `write` false only what would change is said. One line each.
-pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> Result<Vec<String>, String> {
+pub fn carry_names(board: &Path, renames: &[(String, String)], living: &[String], write: bool) -> Result<Vec<String>, String> {
     use crate::json::Json;
     use crate::kicad::class_match;
     let mut out = Vec::new();
@@ -558,7 +625,7 @@ pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> R
                 if !class_match(&pat, from) || class_match(&pat, to) {
                     continue;
                 }
-                if pat == *from || pat == crate::classes::exact(from) {
+                if !living.contains(from) && (pat == *from || pat == crate::classes::exact(from)) {
                     *p = Json::obj(vec![("netclass", class.as_str().into()), ("pattern", crate::classes::exact(to).into())]);
                     out.push(format!("class      {class}: {from} → {to}"));
                 } else {
@@ -584,13 +651,21 @@ pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> R
         pats.extend(add);
         if let Some(Json::Obj(v)) = settings.get("netclass_assignments").cloned() {
             let mut v2 = v.clone();
-            for (k, _) in v2.iter_mut() {
+            let mut beside: Vec<(String, Json)> = Vec::new();
+            for (k, class) in v2.iter_mut() {
                 if let Some((_, to)) = renames.iter().find(|(f, _)| f == k) {
+                    if living.contains(k) {
+                        out.push(format!("class      assigned outright: {to} as {k}"));
+                        beside.push((to.clone(), class.clone()));
+                        changed = true;
+                        continue;
+                    }
                     out.push(format!("class      assigned outright: {k} → {to}"));
                     *k = to.clone();
                     changed = true;
                 }
             }
+            v2.extend(beside);
             settings.set("netclass_assignments", Json::Obj(v2));
         }
         if changed && write {
@@ -610,7 +685,9 @@ pub fn carry_names(board: &Path, renames: &[(String, String)], write: bool) -> R
         for (from, to) in renames {
             let (a, b) = (Json::from(from.as_str()).write(), Json::from(to.as_str()).write());
             let k = now.matches(&a).count();
-            if k > 0 {
+            if k > 0 && living.contains(from) {
+                out.push(format!("note       {} names {from}, which is another net now ({to} has its copper): not changed", f.file_name().unwrap_or_default().to_string_lossy()));
+            } else if k > 0 {
                 now = now.replace(&a, &b);
                 n += k;
             }
