@@ -163,6 +163,8 @@ pub struct LineReport {
     /// Of that, through its vias: the height between the layers its tracks meet at each, by the
     /// board's build-up. The same length `tune` matches and `check` holds to the matches.
     pub via_length: f64,
+    /// Copper of the net that is no part of `length`: stubs to pads of parts not fitted.
+    pub stubs: f64,
     /// Length at each width on each layer, with the impedance that width gives there.
     pub runs: Vec<(String, f64, f64, Option<f64>)>,
     pub vias: usize,
@@ -186,7 +188,8 @@ pub fn report(board: &Board, net: usize, ground: usize, stack: Option<&Stackup>,
     let tracks: Vec<_> = board.tracks.iter().filter(|t| t.net == net).collect();
     let along: f64 = tracks.iter().map(|t| t.a.dist(t.b)).sum();
     r.length = crate::tune::length(board, net, stack);
-    r.via_length = r.length - along;
+    r.stubs = crate::tune::to_unfitted(board, net).iter().map(|d| d.1).sum();
+    r.via_length = r.length - (along - r.stubs);
     r.pads = pads.iter().filter(|a| a.net == net).map(|a| format!("{}.{}", board.parts[a.part].refdes, board.parts[a.part].pads[a.pad].name)).collect();
     r.vias = board.vias.iter().filter(|v| v.net == net).count();
     // Widths per layer.
@@ -277,6 +280,7 @@ impl LineReport {
             .map(|(l, w, len, z)| format!("{} {:.1} mm at {w} mm{}", l.trim_end_matches(".Cu"), len, z.map(|z| format!(" ≈ {z:.0} Ω")).unwrap_or_default()))
             .collect();
         let through = if self.via_length > 0.005 { format!(" ({:.2} of it through the vias)", self.via_length) } else { String::new() };
+        let through = if self.stubs > 0.005 { format!("{through} and {:.2} mm more in stubs to parts not fitted", self.stubs) } else { through };
         out.push(format!("{}: {:.2} mm{through}, {} via(s); {}", self.net, self.length, self.vias, if runs.is_empty() { "no copper yet".to_string() } else { runs.join(", ") }));
         out.push(format!("  pads {}", self.pads.join(" ")));
         if self.broken > 0.0 {
@@ -295,6 +299,7 @@ impl LineReport {
             ("pads", Json::Arr(self.pads.iter().map(|p| p.as_str().into()).collect())),
             ("length", ((self.length * 100.0).round() / 100.0).into()),
             ("via_length", ((self.via_length * 100.0).round() / 100.0).into()),
+            ("stubs", ((self.stubs * 100.0).round() / 100.0).into()),
             ("vias", self.vias.into()),
             (
                 "runs",

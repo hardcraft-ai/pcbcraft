@@ -67,6 +67,11 @@ fn output_pin(q: &Pad) -> bool {
     q.pin_type == "power_out" || matches!(f.as_str(), "VOUT" | "VOS" | "OUT" | "VO") || f.starts_with("VOUT")
 }
 
+/// A pin's name without the pad's number that a board adds to names a part has several of (VDD_19).
+fn pin_name(q: &Pad) -> &str {
+    q.func.strip_suffix(q.name.as_str()).and_then(|f| f.strip_suffix('_')).unwrap_or(&q.func)
+}
+
 /// What a board tells about its chips, read once.
 struct Look<'a> {
     board: &'a Board,
@@ -139,8 +144,11 @@ impl<'a> Look<'a> {
         self.board.net_name(n).to_string()
     }
 
-    /// The supply inputs of a chip: by the board's pin types, else by the net's name.
-    fn supply_in(&self, q: &Pad) -> bool {
+    /// The supply inputs of a chip: by the board's pin types, else by the net's name. A symbol that
+    /// draws its supply pins on top of each other types one of them as a power input and the rest
+    /// as passive, or KiCad's check would count them twice; those with the name and the net of a
+    /// power input are as much supply inputs as it is.
+    fn supply_in(&self, part: usize, q: &Pad) -> bool {
         if q.net == 0 || names::ground(&self.name(q.net)) {
             return false;
         }
@@ -152,6 +160,7 @@ impl<'a> Look<'a> {
         }
         if self.typed {
             q.pin_type == "power_in"
+                || q.pin_type.starts_with("passive") && !q.func.is_empty() && self.board.parts[part].pads.iter().any(|o| o.net == q.net && o.pin_type == "power_in" && pin_name(o) == pin_name(q))
         } else {
             names::supply(&self.name(q.net)) && !sense_pin(&q.func)
         }
@@ -187,7 +196,7 @@ impl<'a> Look<'a> {
             .chips
             .iter()
             .filter(|&&c| parts[c].sheet == p.sheet)
-            .flat_map(|&c| parts[c].pads.iter().enumerate().filter(|(_, q)| q.net == net && self.supply_in(q)).map(move |(k, _)| (c, k))));
+            .flat_map(|&c| parts[c].pads.iter().enumerate().filter(move |(_, q)| q.net == net && self.supply_in(c, q)).map(move |(k, _)| (c, k))));
         // The chip it serves, when its field or the schematic says: that chip's pins only (the one
         // named, else its supply inputs on the net, else any of its pins on the net).
         let mut by = "sheet";
@@ -354,7 +363,7 @@ pub fn review(board: &Board) -> Vec<String> {
             let mut alone: Vec<(usize, Vec<String>, f64, Option<usize>)> = Vec::new();
             for (k, q) in parts[c].pads.iter().enumerate() {
                 // A pin a capacitor's own line has named already is told.
-                if !look.supply_in(q) || look.crystal_pads.iter().any(|y| y.0 == q.net) || told.contains(&(c, k)) {
+                if !look.supply_in(c, q) || look.crystal_pads.iter().any(|y| y.0 == q.net) || told.contains(&(c, k)) {
                     continue;
                 }
                 let at = pad_at(board, c, k);
@@ -498,6 +507,34 @@ mod tests {
         for want in [("C1", "U1"), ("C2", "U1"), ("Y1", "U1"), ("C4", "Y1")] {
             assert!(t.contains(&(want.0.into(), want.1.into())), "{t:?}");
         }
+    }
+
+    /// U1's symbol draws its two VDD pins on top of each other, pin 2 passive and unseen: the
+    /// capacitor by pin 2 serves pin 2, and is not told off for being far from pin 1; with C2 gone
+    /// it is pin 1 that has none near, and a passive pin of another name is no supply input.
+    #[test]
+    fn supply_pins_drawn_on_top_of_each_other_are_all_supply_pins() {
+        let board = |c2: f64| {
+            let pad = |name: &str, x: f64, net: &str, more: &str| format!("(pad \"{name}\" smd rect (at {x} 0) (size 0.3 0.3) (layers \"F.Cu\") (net \"{net}\") {more})");
+            let part = |r: &str, fp: &str, x: f64, pads: String| format!(" (footprint \"{fp}\" (layer \"F.Cu\") (at {x} 10) (property \"Reference\" \"{r}\") (property \"Value\" \"100n\") (sheetname \"/\") {pads})");
+            let mut src = String::from("(kicad_pcb (version 20241229) (generator test) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))");
+            src += &part("U1", "Package_QFP:LQFP-48", 10.0, [
+                pad("1", 0.0, "+3V3", "(pinfunction \"VDD_1\") (pintype \"power_in\")"),
+                pad("2", 20.0, "+3V3", "(pinfunction \"VDD_2\") (pintype \"passive\")"),
+                pad("3", 40.0, "+3V3", "(pinfunction \"BOOT\") (pintype \"passive\")"),
+                pad("4", 1.0, "GND", "(pinfunction \"VSS\") (pintype \"power_in\")"),
+            ].concat());
+            for (r, x) in [("C1", 31.0), ("C2", c2)] {
+                src += &part(r, "Capacitor_SMD:C_0402_1005Metric", x, format!("{}{}", pad("1", 0.0, "+3V3", ""), pad("2", 1.0, "GND", "")));
+            }
+            crate::kicad::parse(&(src + ")")).unwrap().0
+        };
+        assert!(review(&board(11.0)).is_empty(), "{:?}", review(&board(11.0)));
+        let said = review(&board(32.0));
+        assert!(said.len() == 1 && said[0].contains("U1 pin 1 VDD_1 (+3V3) has no bypass"), "{said:?}");
+        let b = board(11.0);
+        let to: std::collections::BTreeSet<String> = ties(&b).iter().map(|t| b.parts[t.to].pads[t.to_pad].name.clone()).collect();
+        assert_eq!(to.into_iter().collect::<Vec<_>>(), ["1", "2"]);
     }
 
     /// Two chips on one rail: C1 and C2 by their references would be shared out in turn; the
