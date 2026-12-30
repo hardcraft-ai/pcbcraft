@@ -129,7 +129,9 @@ pcbcraft tune BOARD       # meanders the short ones into their windows
 pcbcraft check BOARD
 ```
 
-A net longer than its window allows is not tuned shorter: route it more directly, or the clock or strobe longer.
+A net longer than its window allows is not tuned shorter. Where the clock or strobe is what is short, `tune` makes it
+longer instead, its pair together, and says so (`clock … longer`): only if that leaves fewer nets outside, counted over
+every group held against that clock. What is named `(longer)` after that is to be routed more directly.
 Tune the clock pair before the address group, as the window follows it.
 
 ## Two chips or more (fly-by)
