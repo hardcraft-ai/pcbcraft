@@ -673,7 +673,9 @@ that frame, standing where it does when the box is closed. Each must be a closed
 them may be where the board or a part's body is (inside the courtyard of a part without a model is reported as
 `near`, since the body is not known). It prints the least room over, under and beside the board, for every
 connector, light, button and display whether the way out is open or how much material is before it, the thinnest
-place found, and what the way of printing would not take. The ways of printing are data, `engine/makers/printing.json`:
+place found, and what the way of printing would not take. A part's body has the shape of its 3D model at each height:
+a lid may lie around a knob's shaft, over its body. A ridge up to 1 mm high that engraved letters leave standing is told
+apart from the thinnest wall and is not held against the way of printing. The ways of printing are data, `engine/makers/printing.json`:
 a printer of your own, and JLC3DP's resin, nylon and FDM as their design guideline gives them.
 
 In VS Code the common box needs no modeller: **PCBCraft: Make a box for the board** writes `NAME.pc_box` beside the

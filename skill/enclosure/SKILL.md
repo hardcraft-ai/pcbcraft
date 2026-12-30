@@ -229,8 +229,9 @@ pcbcraft enclosure board.kicad_pcb enclosure/NAME-base.stl enclosure/NAME-lid.st
 |---|---|---|
 | `solid` | closed and in one piece, the volume, the size | Anything else is not printable: an open surface, or several pieces in one file. Fix the drawing. |
 | `thinnest` | the thinnest place found, and where | Measured from the middle of a face straight through, over a sample of faces: it finds thin rims and walls, not every sliver. Compare with the process. |
+| `ridge` | the thinnest low ridge (1 mm high at most) standing on something thick | What engraved letters leave between their strokes. No wall, and not held against the process: too thin to print, it is left out. Raised letters this thin do not come out. |
 | `process` | what the way of printing would not take | Fix it, do not argue with it. |
-| `CLASH` | material where the board or a part's body is, and where | A real collision. Move the material. |
+| `CLASH` | material where the board or a part's body is, and where | A real collision. Move the material. A body is taken in the shape its 3D model has at each height, so a knob's shaft goes through its hole; a part with a `Height` field is a box that high. |
 | `near` | material inside the courtyard of a part that has no model | Not known either way. Get the body's real size and judge it yourself, and say that you did. |
 | `room` | the least free height over and under the parts, and beside the board | Over and under: what you intended? Beside: the gap you drew. |
 | `way` | for each connector, light, button and display: `open`, or how much material is before it | Every one the user wants reached must read `open`. Every `open` must be one the user wants. |
