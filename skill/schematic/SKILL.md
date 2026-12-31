@@ -266,7 +266,7 @@ sheet of its own:
   keep it), `Source_sha256` (of the bytes read) and `Source_version` (from `sheet.toml`). Comparing them with the
   archive later tells whether it moved on: for a sheet from ModuleCraft `pcbcraft check` says so in a `module` line, where
   `modulecraft` is installed, and `modulecraft outdated BOARD` says what changed. Take the new sheet into the next
-  revision, or before this one is ordered; a board already made keeps its own.
+  revision with `--update` (below), or before this one is ordered; a board already made keeps its own.
 - `--nets 5V=+5V,SIG=IR_TX` draws a stub out of each named pin with the net at its end: a supply by its power
   symbol, any other name by a label, as `connect` does. Pins not named stay open and are listed (`open`); join them
   later with labels of the port's net above. A port the sheet does not have is refused. The schematic is read back
@@ -275,6 +275,25 @@ sheet of its own:
   A sheet with sheets inside is not taken in yet.
 - KiCad's check reports a label above that reaches nothing but the box as `Label not connected` (or as connected
   to one pin) until a part on that sheet is joined to it; the nets are right, the netlist shows them.
+
+To bring such a sheet up to what its original is now, in place:
+
+`pcbcraft schematic sheet FILE --update NAME [--from SRC.kicad_sch] [--nets PORT=NET,…] [--sheet S] [--discard] [--dry-run]`
+
+- Run it with `--dry-run` first, go through what it says with the person, then without. The original is found by the
+  box's `Source` (`modulecraft show` says where the module is); `--from` when it has moved.
+- A part the original still has keeps its reference and its identity, so `pcbcraft update BOARD` keeps its footprint,
+  place and tracks. `new` parts get free references, `gone` ones leave. `set` lines are what the original sets
+  otherwise now (value, footprint, fields, `dnp`); `circuit` what joins otherwise, A before and B after.
+- The box stays where it is with its pins and their nets. A new pin comes under the last one (`pin new`; `--nets` puts
+  it on a net, else it is `open`), one no more there goes with its stub and label (`pin gone`, with the net it was
+  on). A port that was renamed shows as one of each: give the new one the old one's net.
+- `kept`: values, footprints, fields and fitting changed in the copy since it was taken, told by the original as it was
+  then, from its git history. Where the original has changed the same thing too, the line says so: ask which is right.
+- Parts, joins or texts changed in the copy cannot be merged: it stops, lists them and writes nothing. `--discard` lets them
+  go. A copy that was developed on for this board is better left as it is, taking over by hand what is wanted. Without
+  the history every difference is listed that way.
+- Then `pcbcraft erc FILE`, and `pcbcraft update BOARD` for what it means on the board.
 
 ## Labels that could be wires
 

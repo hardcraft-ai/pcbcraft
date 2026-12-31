@@ -38,7 +38,7 @@ pub struct AddSheetDone {
     pub said: Vec<String>,
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
     // Reading a repository must not write to it: no refreshing of its index on the way.
     let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -82,7 +82,7 @@ pub fn version_beside(file: &Path) -> Option<String> {
 }
 
 /// The reference of a symbol in a sheet file: its first use's, else its field.
-fn ref_of(s: &Sx) -> String {
+pub(super) fn ref_of(s: &Sx) -> String {
     s.child("instances")
         .into_iter()
         .flat_map(|i| i.children("project"))
@@ -93,11 +93,59 @@ fn ref_of(s: &Sx) -> String {
 }
 
 /// A reference's letters: R of R12, #PWR of #PWR07, U of U?.
-fn prefix_of(r: &str) -> &str {
+pub(super) fn prefix_of(r: &str) -> &str {
     r.trim_end_matches('?').trim_end_matches(|c: char| c.is_ascii_digit())
 }
 
 const SHAPES: [&str; 5] = ["input", "output", "bidirectional", "tri_state", "passive"];
+
+/// The sheet's ports: each hierarchical label's text once, with the shape of its first.
+pub(super) fn ports_of(sheet: &Sx) -> Vec<(String, String)> {
+    let mut ports: Vec<(String, String)> = Vec::new();
+    for l in sheet.children("hierarchical_label") {
+        let text = l.text(1).unwrap_or("").to_string();
+        if text.is_empty() || ports.iter().any(|p| p.0 == text) {
+            continue;
+        }
+        let shape = l.child("shape").and_then(|s| s.text(1)).filter(|s| SHAPES.contains(s)).unwrap_or("passive");
+        ports.push((text, shape.to_string()));
+    }
+    ports
+}
+
+/// The symbol used once, by `project` on the sheet `path`, as the reference `r`.
+pub(super) fn used_once(s: &mut Sx, project: &str, path: &str, r: &str) {
+    let unit = s.child("unit").and_then(|u| u.f64(1)).unwrap_or(1.0) as u32;
+    let inst = Sx::list("instances", vec![Sx::list("project", vec![Sx::str(project), Sx::list("path", vec![Sx::str(path), Sx::list("reference", vec![Sx::str(r)]), Sx::list("unit", vec![Sx::num(unit as f64)])])])]);
+    let Some(items) = s.items_mut() else { return };
+    match items.iter().position(|c| c.head() == "instances") {
+        Some(i) => items[i] = inst,
+        None => items.push(inst),
+    }
+    for p in items.iter_mut().filter(|p| p.head() == "property" && p.text(1) == Some("Reference")) {
+        if let Some(pv) = p.items_mut() {
+            if pv.len() > 2 {
+                pv[2] = Sx::str(r);
+            }
+        }
+    }
+}
+
+/// A pin of the box `name` put on a net of its sheet: a stub `out` of the box with the net at its
+/// end, a supply by its symbol. Says the net's name.
+pub(super) fn port_on_net(doc: &mut Doc, name: &str, bbox: [f64; 4], port: &str, p: P, out: (f64, f64), net: &str) -> Result<String, String> {
+    let q = PinAt { number: port.into(), name: port.into(), kind: "passive".into(), x: p.0, y: p.1, out };
+    let place = Place { x: bbox[0], y: bbox[1], rot: 0.0, mirror_x: false, mirror_y: false };
+    let holder = Placed { item: usize::MAX, reference: name.into(), value: String::new(), lib_id: String::new(), unit: 1, units: 1, power: false, place, bbox, pins: vec![] };
+    let n = doc.net_for(net)?;
+    if doc.is_power(&n) && !doc.label_here(&n) && doc.has_power_symbol(&n) && doc.style.power == "symbols" {
+        doc.power_at(&holder, &q, &n)?;
+    } else {
+        doc.label_at_stub(&holder, &q, &n)?;
+    }
+    doc.settle()?;
+    Ok(n)
+}
 
 pub fn add_sheet(file: &Path, sheet: Option<&str>, src_file: &Path, o: &AddSheetOptions) -> Result<AddSheetDone, String> {
     // The source as it is read now: its hash is of these bytes.
@@ -133,16 +181,7 @@ pub fn add_sheet(file: &Path, sheet: Option<&str>, src_file: &Path, o: &AddSheet
         return Err(format!("{} exists already: a second use of one sheet is not made yet; --name gives the copy another name", new_file.display()));
     }
 
-    // The ports: each hierarchical label's text once, with the shape of its first.
-    let mut ports: Vec<(String, String)> = Vec::new();
-    for l in copy.children("hierarchical_label") {
-        let text = l.text(1).unwrap_or("").to_string();
-        if text.is_empty() || ports.iter().any(|p| p.0 == text) {
-            continue;
-        }
-        let shape = l.child("shape").and_then(|s| s.text(1)).filter(|s| SHAPES.contains(s)).unwrap_or("passive");
-        ports.push((text, shape.to_string()));
-    }
+    let ports = ports_of(&copy);
     let mut asked: BTreeMap<String, String> = BTreeMap::new();
     for (port, net) in &o.nets {
         if !ports.iter().any(|p| &p.0 == port) {
@@ -190,23 +229,7 @@ pub fn add_sheet(file: &Path, sheet: Option<&str>, src_file: &Path, o: &AddSheet
         for s in v.iter_mut().filter(|s| s.head() == "symbol") {
             let old = ref_of(s);
             let r = new_ref.get(&old).cloned().unwrap_or(old);
-            let unit = s.child("unit").and_then(|u| u.f64(1)).unwrap_or(1.0) as u32;
-            let inst = Sx::list(
-                "instances",
-                vec![Sx::list("project", vec![Sx::str(doc.project.as_str()), Sx::list("path", vec![Sx::str(new_path.as_str()), Sx::list("reference", vec![Sx::str(r.as_str())]), Sx::list("unit", vec![Sx::num(unit as f64)])])])],
-            );
-            let Some(items) = s.items_mut() else { continue };
-            match items.iter().position(|c| c.head() == "instances") {
-                Some(i) => items[i] = inst,
-                None => items.push(inst),
-            }
-            for p in items.iter_mut().filter(|p| p.head() == "property" && p.text(1) == Some("Reference")) {
-                if let Some(pv) = p.items_mut() {
-                    if pv.len() > 2 {
-                        pv[2] = Sx::str(r.as_str());
-                    }
-                }
-            }
+            used_once(s, &doc.project, &new_path, &r);
         }
     }
     let copy_text = super::form::as_kicad(&copy).write_like(&src_text);
@@ -283,18 +306,7 @@ pub fn add_sheet(file: &Path, sheet: Option<&str>, src_file: &Path, o: &AddSheet
     let mut pins_out: Vec<(String, String, Option<String>)> = ports.iter().map(|(n, s)| (n.clone(), s.clone(), None)).collect();
     for (port, net) in &asked {
         let p = pin_at.iter().find(|x| &x.0 == port).map(|x| x.1).unwrap();
-        let q = PinAt { number: port.clone(), name: port.clone(), kind: "passive".into(), x: p.0, y: p.1, out: (1.0, 0.0) };
-        let holder = Placed { item: usize::MAX, reference: name.clone(), value: String::new(), lib_id: String::new(), unit: 1, units: 1, power: false, place: Place { x: bx, y: by, rot: 0.0, mirror_x: false, mirror_y: false }, bbox, pins: vec![] };
-        let res = doc.net_for(net).and_then(|n| {
-            let supply = doc.is_power(&n) && !doc.label_here(&n) && doc.has_power_symbol(&n) && doc.style.power == "symbols";
-            if supply {
-                doc.power_at(&holder, &q, &n)
-            } else {
-                doc.label_at_stub(&holder, &q, &n)
-            }
-            .map(|_| n)
-        });
-        match res.and_then(|n| doc.settle().map(|_| n)) {
+        match port_on_net(&mut doc, &name, bbox, port, p, (1.0, 0.0), net) {
             Ok(n) => {
                 if let Some(x) = pins_out.iter_mut().find(|x| &x.0 == port) {
                     x.2 = Some(n);

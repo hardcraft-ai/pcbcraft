@@ -19,6 +19,9 @@ pub use sheet::{make_sheet, SheetDone, SheetOptions};
 #[path = "schadd.rs"]
 mod add_sheet;
 pub use add_sheet::{add_sheet, source_of, version_beside, AddSheetDone, AddSheetOptions};
+#[path = "schupdate.rs"]
+mod update_sheet;
+pub use update_sheet::{update_sheet, Setting, UpdateSheetDone, UpdateSheetOptions};
 #[path = "schtidy.rs"]
 mod tidy;
 pub use tidy::{tidy, TidyDone};

@@ -1255,6 +1255,19 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            symbol, any other name by a label; the rest stay open and
                                            are listed. The schematic is read back to see each pin on
                                            its net; on any failure the files are as they were
+  pcbcraft schematic sheet FILE --update NAME [--from SRC.kicad_sch] [--nets PORT=NET,…] [--sheet S] [--discard] [--dry-run] [--json]
+                                           bring a sheet taken in with --add up to what its original
+                                           is now, in place: found by the box's Source (ModuleCraft
+                                           says where the module is) or --from. A part the original
+                                           still has keeps its reference and its footprint on the
+                                           board; new parts get free references; the box keeps its
+                                           place, its pins and their nets, new pins come under the
+                                           last (--nets joins them), pins no more there go with their
+                                           stubs. Values, footprints, fields and DNP changed in the
+                                           copy are kept, told by the original as it was taken (from
+                                           its git history). Parts or joins changed in the copy stop
+                                           it: --discard lets them go. The change of circuit is
+                                           listed. --dry-run says all this and writes nothing
   pcbcraft schematic same A B [--names] [--json] [--no-kicad]
   pcbcraft schematic same FILE --rev REV [--names] [--json] [--no-kicad]
                                            whether two schematics, or a schematic and a board
@@ -12871,8 +12884,14 @@ fn schematic_same(argv: &[String]) -> Result<bool, String> {
 }
 
 fn schematic_sheet(argv: &[String]) -> Result<bool, String> {
-    let a = Args::parse(argv, &["json"])?;
-    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheet FILE --new NAME --parts REF,REF…, or --add SHEET.kicad_sch")?;
+    let a = Args::parse(argv, &["json", "discard", "dry-run"])?;
+    let file = a.pos.first().map(PathBuf::from).ok_or("which schematic? pcbcraft schematic sheet FILE --new NAME --parts REF,REF…, --add SHEET.kicad_sch, or --update NAME")?;
+    if let Some(name) = a.get("update") {
+        return schematic_sheet_update(&a, &file, name);
+    }
+    if a.has("discard") || a.has("dry-run") || a.get("from").is_some() {
+        return Err("--from, --discard and --dry-run go with --update NAME".into());
+    }
     if let Some(src) = a.get("add") {
         return schematic_sheet_add(&a, &file, Path::new(src));
     }
@@ -12976,6 +12995,118 @@ fn schematic_sheets(argv: &[String]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// `--nets PORT=NET,…`.
+fn port_nets(a: &Args) -> Result<Vec<(String, String)>, String> {
+    let mut nets = Vec::new();
+    for pair in a.get("nets").unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (port, net) = pair.split_once('=').ok_or_else(|| format!("--nets {pair}: PORT=NET"))?;
+        nets.push((port.trim().to_string(), net.trim().to_string()));
+    }
+    Ok(nets)
+}
+
+/// `schematic sheet FILE --update NAME`: a sheet taken in with --add brought up to its original.
+fn schematic_sheet_update(a: &Args, file: &Path, name: &str) -> Result<bool, String> {
+    if ["new", "parts", "add", "at", "name"].iter().any(|k| a.get(k).is_some()) {
+        return Err("--update NAME brings a sheet that is here up to date: --from, --nets, --sheet, --discard and --dry-run go with it".into());
+    }
+    let dry = a.has("dry-run");
+    let o = pcbcraft::schedit::UpdateSheetOptions { from: a.get("from").map(PathBuf::from), nets: port_nets(a)?, discard: a.has("discard"), dry_run: dry };
+    let d = pcbcraft::schedit::update_sheet(file, a.get("sheet"), name, &o)?;
+    let version = |v: &Option<String>| v.as_deref().map(Json::from).unwrap_or(Json::Null);
+    if a.has("json") {
+        let strs = |v: &[String]| Json::Arr(v.iter().map(|s| s.as_str().into()).collect());
+        let settings = |v: &[pcbcraft::schedit::Setting]| Json::Arr(v.iter().map(|s| Json::obj(vec![("part", s.part.as_str().into()), ("key", s.key.as_str().into()), ("was", s.was.as_str().into()), ("is", s.is.as_str().into()), ("original", version(&s.theirs))])).collect());
+        println!(
+            "{}",
+            Json::obj(vec![
+                ("name", d.name.as_str().into()),
+                ("file", d.file.to_string_lossy().to_string().into()),
+                ("from", d.source_file.to_string_lossy().to_string().into()),
+                ("current", d.current.into()),
+                ("written", (!dry && !d.current).into()),
+                ("source", d.source.as_str().into()),
+                ("source_sha256", d.sha256.as_str().into()),
+                ("was_version", version(&d.was_version)),
+                ("source_version", version(&d.version)),
+                ("parts", d.parts.into()),
+                ("original_found", d.base.into()),
+                ("added", Json::Arr(d.added.iter().map(|(x, y)| Json::obj(vec![("from", x.as_str().into()), ("to", y.as_str().into())])).collect())),
+                ("removed", strs(&d.removed)),
+                ("pins_new", Json::Arr(d.pins_new.iter().map(|(n, s, net)| Json::obj(vec![("name", n.as_str().into()), ("shape", s.as_str().into()), ("net", version(net))])).collect())),
+                ("pins_gone", Json::Arr(d.pins_gone.iter().map(|(n, net)| Json::obj(vec![("name", n.as_str().into()), ("net", net.as_str().into())])).collect())),
+                ("kept", settings(&d.kept)),
+                ("set", settings(&d.set)),
+                ("lost", strs(&d.lost)),
+                ("circuit", d.diff.to_json(false)),
+                ("said", strs(&d.said)),
+            ])
+            .write()
+        );
+        return Ok(true);
+    }
+    let from = |v: &Option<String>| v.clone().unwrap_or_else(|| "no version".into());
+    if d.current {
+        println!("sheet      {} is as its original is now ({}, {}): nothing to do", d.name, d.source_file.display(), from(&d.version));
+        return Ok(true);
+    }
+    println!("sheet      {} from {}: {} → {} ({} parts)", d.file.file_name().unwrap_or_default().to_string_lossy(), d.source_file.display(), from(&d.was_version), from(&d.version), d.parts);
+    for (x, y) in &d.added {
+        println!("new        {y}{}", if x == y { String::new() } else { format!(" ({x} in the original)") });
+    }
+    if !d.removed.is_empty() {
+        println!("gone       {}", d.removed.join(", "));
+    }
+    for (n, s, net) in &d.pins_new {
+        println!("pin new    {n} ({s}){}", net.as_ref().map(|x| format!(" → {x}")).unwrap_or_default());
+    }
+    for (n, net) in &d.pins_gone {
+        println!("pin gone   {n}{}", if net.is_empty() { String::new() } else { format!(" (it was on {net})") });
+    }
+    let word = |s: &str| if s.is_empty() { "nothing".to_string() } else { s.to_string() };
+    for s in &d.set {
+        println!("set        {} {}: {} → {}", s.part, s.key, word(&s.was), word(&s.is));
+    }
+    // Fields the original leaves empty (part numbers) are many: a line for each field.
+    let mut filled: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for s in &d.kept {
+        if s.was.is_empty() && s.theirs.is_none() {
+            filled.entry(s.key.as_str()).or_default().push(s.part.as_str());
+            continue;
+        }
+        let both = s.theirs.as_ref().map(|t| format!("; changed there too, to {}", word(t))).unwrap_or_default();
+        println!("kept       {} {}: {} (the original had {}{both})", s.part, s.key, word(&s.is), word(&s.was));
+    }
+    for (key, parts) in &filled {
+        println!("kept       {key} of {} (the original has none)", parts.join(", "));
+    }
+    for l in &d.lost {
+        println!("let go     {l}");
+    }
+    for l in &d.said {
+        println!("{l}");
+    }
+    let circuit = pcbcraft::same::lines(&d.diff, false);
+    if circuit.is_empty() {
+        println!("same       the circuit is the same as before");
+    } else {
+        println!("circuit    A before, B after:");
+        for l in circuit {
+            println!("{l}");
+        }
+    }
+    let open: Vec<&str> = d.pins_new.iter().filter(|p| p.2.is_none()).map(|p| p.0.as_str()).collect();
+    if !open.is_empty() {
+        println!("open       {}: --nets PORT=NET, or pcbcraft schematic connect", open.join(", "));
+    }
+    if dry {
+        println!("dry run    nothing written");
+    } else {
+        println!("next       pcbcraft schematic check {}; pcbcraft update BOARD takes it into the board", file.display());
+    }
+    Ok(true)
+}
+
 /// `schematic sheet FILE --add SHEET.kicad_sch`: a sheet drawn elsewhere taken in as a copy.
 fn schematic_sheet_add(a: &Args, file: &Path, src: &Path) -> Result<bool, String> {
     if a.get("new").is_some() || a.get("parts").is_some() {
@@ -12991,11 +13122,7 @@ fn schematic_sheet_add(a: &Args, file: &Path, src: &Path) -> Result<bool, String
         }
         None => None,
     };
-    let mut nets = Vec::new();
-    for pair in a.get("nets").unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let (port, net) = pair.split_once('=').ok_or_else(|| format!("--nets {pair}: PORT=NET"))?;
-        nets.push((port.trim().to_string(), net.trim().to_string()));
-    }
+    let nets = port_nets(a)?;
     let o = pcbcraft::schedit::AddSheetOptions { name: a.get("name").map(String::from), at, nets };
     let done = pcbcraft::schedit::add_sheet(file, a.get("sheet"), src, &o)?;
     let open: Vec<&str> = done.pins.iter().filter(|p| p.2.is_none()).map(|p| p.0.as_str()).collect();
