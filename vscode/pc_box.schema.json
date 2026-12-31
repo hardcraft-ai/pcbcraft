@@ -36,6 +36,7 @@
     "fit": { "type": "number", "default": 0.25, "description": "Between printed parts that go together (the lap joint)." },
     "lap": { "type": "number", "default": 2.0, "description": "How far the tray's inner rim stands up into the lid." },
     "screw": { "enum": ["M2", "M2.5", "M3", "none"], "default": "M3", "description": "Screws from below through the tray and the board's mounting holes into posts of the lid. none, or a board without mounting holes: the board lies on a ledge and the lid presses it down." },
+    "screw_holes": { "type": ["array", "null"], "items": { "type": "string" }, "default": null, "description": "The mounting holes that take the box's screws, by reference (H1, H2). Left out: every mounting hole the screw goes through that has no part over or under it. A hole for a display's own standoffs gets no post." },
     "rest": { "type": "number", "default": 1.2, "description": "Without screws: how far under the board's edge the ledge reaches." },
     "press": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "Without screws: where posts of the lid press the board down, as [x, y] of free spots." },
     "chamfer": { "type": "number", "default": 0.6, "description": "The outer edges of the floor and of the lid's top (an outline that is not convex keeps them sharp)." },

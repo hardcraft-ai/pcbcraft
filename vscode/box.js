@@ -181,7 +181,7 @@ class BoxPanel {
     this.made = { base, lid, mod };
     const ms = Date.now() - t0;
     this.h.log().appendLine(`box ${path.basename(this.file)}: made in ${ms} ms, ${base.tri.length / 3 + lid.tri.length / 3} triangles${made.notes.length ? `; ${made.notes.join('; ')}` : ''}`);
-    this.post({ type: 'model', box, facts: this.facts, measures: made.measures, openings: made.openings, notes: made.notes, screws: made.screws, texts: made.texts, base, lid, volume, ms, proposals: mod.proposals(this.facts), processes: processes(this.h) });
+    this.post({ type: 'model', box, facts: this.facts, measures: made.measures, openings: made.openings, notes: made.notes, screws: made.screws, holes: made.holes, texts: made.texts, base, lid, volume, ms, proposals: mod.proposals(this.facts), processes: processes(this.h) });
     // The check, on files of its own outside the person's folder.
     const files = ['base', 'lid'].map((k) => path.join(this.work, `${path.basename(this.file, '.pc_box')}-${k}.stl`));
     fs.writeFileSync(files[0], mod.stl(base, 'base'));
@@ -328,7 +328,9 @@ function findings(box, made, check, doc) {
   const lineOf = (needle) => Math.max(0, text.findIndex((l) => l.includes(needle)));
   const ofPart = (ref) => (ref ? lineOf(`"${ref}"`) : 0);
   const list = [];
-  for (const n of made.notes) list.push({ line: 0, text: n, level: n.includes(': no part') || n.includes('needs') ? 'error' : 'warning' });
+  for (const n of made.notes) list.push({ line: 0, text: n, level: n.includes(': no part') || n.includes(' needs ') ? 'error' : 'warning' });
+  const bare = made.screws ? made.holes.filter((h) => !h.used && h.why !== 'not in screw_holes') : [];
+  if (bare.length) list.push({ line: lineOf('"screw"'), text: `no ${made.screws.kind} screw through ${bare.map((h) => `${h.ref} (${h.why})`).join(', ')}: name the holes in screw_holes if it is to be otherwise`, level: 'info' });
   if (check.error) return list.concat([{ line: 0, text: `pcbcraft enclosure: ${check.error}`, level: 'error' }]);
   for (const s of check.solids || []) {
     const part = s.file.includes('-lid') ? 'lid' : 'tray';

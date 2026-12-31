@@ -236,6 +236,8 @@ case "${1:-build}" in
       # The extension's fetcher of the program: the release file of each machine, which version is older.
       node -e 'const i=require("../vscode/install.js"),a=require("assert");a.equal(i.asset("darwin","x64"),"pcbcraft-macos-x86_64.tar.gz");a.equal(i.asset("win32","x64"),"pcbcraft-windows-x86_64.zip");a.equal(i.asset("linux","arm64"),null);a.ok(i.older("0.0.43","0.1.0")&&!i.older("0.10.0","0.9.9")&&!i.older("0.1.0","0.1.0"))'
       (cd ../vscode && npm install --silent --no-save manifold-3d@3.5.5)
+      # Which mounting holes take the box's screws (PCB-553), and that the choice gives the posts.
+      node ../vscode/pcbox-test.mjs
       export PCBCRAFT="$(cd "$(dirname "$exe")" && pwd)/pcbcraft"
       node ../vscode/pcbox.mjs --new "$out/placed.kicad_pcb" 2>/dev/null
       # With markings on every face, sunk and raised: the parts must stay one closed piece each.

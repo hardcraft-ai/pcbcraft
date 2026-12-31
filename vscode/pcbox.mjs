@@ -11,12 +11,13 @@
 // On its own, for a script or a test: node pcbox.mjs FILE.pc_box [OUT_FOLDER]
 
 /// The screws that hold board, tray and lid together: from below through the tray and the board's
-/// mounting hole into a post of the lid, thread-forming in plastic. Clearance and pilot holes,
-/// head and its depth, the posts' diameter and how deep the thread goes into the lid's post.
+/// mounting hole into a post of the lid, thread-forming in plastic. The thread's diameter, clearance
+/// and pilot holes, head and its depth, the posts' diameter and how deep the thread goes into the
+/// lid's post.
 export const SCREWS = {
-  M2: { clear: 2.4, pilot: 1.7, head: 4.5, headDepth: 2.0, post: 5.5, bite: 6.0 },
-  'M2.5': { clear: 2.9, pilot: 2.1, head: 5.5, headDepth: 2.2, post: 6.5, bite: 7.5 },
-  M3: { clear: 3.4, pilot: 2.5, head: 6.5, headDepth: 2.5, post: 7.5, bite: 9.0 },
+  M2: { thread: 2.0, clear: 2.4, pilot: 1.7, head: 4.5, headDepth: 2.0, post: 5.5, bite: 6.0 },
+  'M2.5': { thread: 2.5, clear: 2.9, pilot: 2.1, head: 5.5, headDepth: 2.2, post: 6.5, bite: 7.5 },
+  M3: { thread: 3.0, clear: 3.4, pilot: 2.5, head: 6.5, headDepth: 2.5, post: 7.5, bite: 9.0 },
 };
 
 /// What a .pc_box leaves out.
@@ -31,6 +32,7 @@ export const DEFAULTS = {
   fit: 0.25, // between printed parts that go together
   lap: 2.0, // how far the tray's inner rim stands up into the lid
   screw: 'M3', // or "none": the board lies on a ledge and the lid presses it down
+  screw_holes: null, // the mounting holes that take one, by name; null: every one that can
   rest: 1.2, // without screws: how far under the board's edge the ledge reaches
   press: [], // without screws: where the lid presses the board, as [x, y]
   chamfer: 0.6, // the outer edges of the floor and of the lid's top
@@ -225,6 +227,35 @@ export function proposals(facts, box = {}) {
   return out;
 }
 
+/// The board's mounting holes, and which of them take the box's screws: those the file names, else
+/// every hole the screw goes through that has no part over or under it (a hole for a display
+/// module's own standoffs is under the module). `why` says why one is left out.
+export function screwHoles(box, facts) {
+  const screw = SCREWS[box.screw ?? DEFAULTS.screw];
+  const named = box.screw_holes ?? DEFAULTS.screw_holes;
+  const bodies = facts.parts.filter((p) => p.kind !== 'hole' && p.height > 0);
+  const over = (at) =>
+    bodies.find((p) => {
+      const side = p.corners.map((a, i) => {
+        const b = p.corners[(i + 1) % 4];
+        return (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+      });
+      return side.every((s) => s > 0) || side.every((s) => s < 0);
+    });
+  return facts.holes
+    .filter((h) => h.mounting)
+    .map((h) => {
+      const small = screw && h.drill < screw.thread - 0.01;
+      const part = over(h.at);
+      let why = '';
+      if (named) why = named.includes(h.ref) ? '' : 'not in screw_holes';
+      else if (small) why = `a ${h.drill} mm hole`;
+      else if (part) why = `${part.side === 'back' ? 'over' : 'under'} ${part.ref}`;
+      return { ref: h.ref, at: h.at, drill: h.drill, used: !why, small: !!small, why };
+    })
+    .sort((a, b) => a.ref.localeCompare(b.ref, 'en', { numeric: true }));
+}
+
 /// The tray and the lid as Manifold solids, with what was found on the way.
 export function make(M, box, facts) {
   const { Manifold, CrossSection } = M;
@@ -257,10 +288,15 @@ export function make(M, box, facts) {
   let base = slab(m.out, m.zBottom + c, m.zSplit).add(slab(m.tongue, m.zSplit - INTO, m.zSplit + m.lap - m.fit));
   if (c) base = base.add(band(m.zBottom, true));
   base = base.subtract(slab(m.gap, m.zFloor, m.zSplit + m.lap));
-  const mounting = facts.holes.filter((h) => h.mounting).map((h) => h.at);
+  const holes = screwHoles(box, facts);
+  const mounting = holes.filter((h) => h.used).map((h) => h.at);
   const screw = m.screw === 'none' ? null : SCREWS[m.screw];
   if (m.screw !== 'none' && !screw) notes.push(`no screw ${m.screw}: one of ${Object.keys(SCREWS).join(', ')} or none`);
   const screwed = screw && mounting.length;
+  if (screw) {
+    for (const ref of m.screw_holes || []) if (!holes.some((h) => h.ref === ref)) notes.push(`${ref}: no part of the board with a mounting hole has this name (screw_holes)`);
+    for (const h of holes) if (h.used && h.small) notes.push(`${h.ref}: an ${m.screw} screw needs a larger hole than ${h.drill} mm`);
+  }
   if (screwed) {
     for (const at of mounting) base = base.add(pillar(at, screw.post, m.zFloor - INTO, 0));
     for (const at of mounting) base = base.subtract(pillar(at, screw.clear, m.zBottom - 0.1, 0.1)).subtract(pillar(at, screw.head, m.zBottom - 0.1, m.zBottom + screw.headDepth));
@@ -268,7 +304,8 @@ export function make(M, box, facts) {
     // No screws: the board lies on a ledge all the way round. The check shows where a part or a
     // pin of the back is in its way.
     base = base.add(slab(m.gap + m.wall / 2, m.zFloor - INTO, 0).subtract(slab(-m.rest, m.zFloor - 1, 0.1)));
-    if (screw && !mounting.length) notes.push('the board has no mounting holes: it lies on a ledge');
+    if (screw && !holes.length) notes.push('the board has no mounting holes: it lies on a ledge');
+    else if (screw && !m.screw_holes) notes.push(`no mounting hole takes an ${m.screw} screw (${holes.map((h) => `${h.ref} ${h.why}`).join(', ')}): the board lies on a ledge`);
   }
 
   // --- The lid
@@ -356,7 +393,7 @@ export function make(M, box, facts) {
     const between = b.along - b.across / 2 - (a.along + a.across / 2);
     if (between < m.wall) notes.push(`${a.name} and ${b.name}: ${Math.max(between, 0).toFixed(1)} mm of wall between their openings, less than the wall (${m.wall}): make them one opening, or less margin`);
   }
-  return { base, lid, measures: m, openings: made, notes, screws: screwLength, texts: marks.map(({ solid, ...k }) => k) };
+  return { base, lid, measures: m, openings: made, notes, screws: screwLength, holes, texts: marks.map(({ solid, ...k }) => k) };
 }
 
 /// Each face of the box as a plane of its own: the way the text reads (u), up (v), out of the box
@@ -521,5 +558,7 @@ if (process.argv[1] && import.meta.url === (await import('node:url')).pathToFile
     console.log(`${to}: ${(solid.volume() / 1000).toFixed(1)} cm3, genus ${solid.genus()}`);
   }
   for (const n of made.notes) console.log(`note: ${n}`);
-  if (made.screws) console.log(`screws: ${made.screws.count} × ${made.screws.kind}, ${made.screws.least} to ${made.screws.most} mm under the head`);
+  if (made.screws) console.log(`screws: ${made.screws.count} × ${made.screws.kind}, ${made.screws.least} to ${made.screws.most} mm under the head, through ${made.holes.filter((h) => h.used).map((h) => h.ref).join(' ')}`);
+  const left = made.holes.filter((h) => !h.used);
+  if (made.screws && left.length) console.log(`no screw: ${left.map((h) => `${h.ref} (${h.why})`).join(', ')}`);
 }

@@ -144,7 +144,8 @@ default, and the frame is the one of step 1. What each key does:
 | `gap`, `wall`, `floor`, `top` | between the board and the wall; the walls. The lap joint halves `wall`: each half must be a wall the process makes (step 3) |
 | `under`, `over` | room under the board's bottom face (the screw posts are this high) and over its top face; `over` left out: the tallest part and 1 mm |
 | `fit`, `lap` | the play of the lap joint and how far the tray's rim stands up into the lid |
-| `screw` | `M2`, `M2.5`, `M3` through every mounting hole from below into a post of the lid, or `none`: the board lies on a ledge (`rest`) and posts of the lid press it down where `press` says |
+| `screw` | `M2`, `M2.5`, `M3` through the mounting holes from below into a post of the lid, or `none`: the board lies on a ledge (`rest`) and posts of the lid press it down where `press` says |
+| `screw_holes` | the mounting holes that take a screw, by name: `["H1", "H2"]`. Left out: every one the screw goes through that has no part over or under it, so a display module's standoff holes get no post |
 | `process` | the way of printing the check holds the box to |
 | `material`, `color` | what the own printer prints it of (PETG, ASA, PLA, PC; skill print) and the spool's colour as `#rrggbb`, which only the picture uses |
 | `texts` | markings in PCBCraft's own stroke font: `text` (`\n` a new line; capitals, digits, ÄÖÅÜ, common signs), `on` a face (`top` the lid, `bottom` the floor, a wall as seen from outside), `at` its middle (`[x, y]` on top and bottom, `[x, z]` on front and back, `[y, z]` on left and right; left out: the middle of the face), `size` the capitals' height (5), `style` `sunk` or `raised`, `depth` (0.6), `rotate` |
