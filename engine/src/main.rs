@@ -252,7 +252,9 @@ pcbcraft: automatic placement and routing for KiCad boards
                                            points, ground points near the corners, the colours of the
                                            loops on supplies (probe in the workspace's settings.json),
                                            and tracks and vias under a part that isolates two circuits
-                                           (field PCBCraft Barrier: yes or no decides over the nets);
+                                           (field PCBCraft Barrier: yes or no decides over the nets),
+                                           and sheets copied from ModuleCraft that have moved on there
+                                           (where modulecraft is installed);
                                            --kind dangling[,clearance…] lists every fault of those kinds;
                                            --hot [--cell 3] [--top 8]: where the open links gather, the
                                            ends counted on a grid of cells, with the parts they are at
@@ -2351,6 +2353,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
         );
         j.set("test_points", Json::Arr(pcbcraft::testpoints::review(&b).into_iter().map(Json::from).collect()));
         j.set("support", Json::Arr(pcbcraft::support::review(&b).into_iter().map(Json::from).collect()));
+        j.set("modules", Json::Arr(pcbcraft::outdated::moved_on(&a.board()?.with_extension("kicad_sch")).iter().map(|m| m.to_json()).collect()));
         j.set("isolation", Json::Arr(pcbcraft::barrier::review(&b).into_iter().map(Json::from).collect()));
         j.set("probe", pcbcraft::access::review_excusing(&b, &pcbcraft::access::Settings::of_workspace(), &pcbcraft::access::excused(&a.board()?)).to_json());
         j.set("skew", Json::Arr(skews.iter().map(|(nets, within, lens)| Json::obj(vec![("nets", Json::Arr(nets.iter().map(|n| n.as_str().into()).collect())), ("within", (*within).into()), ("mm", Json::Arr(lens.iter().map(|l| ((l * 100.0).round() / 100.0).into()).collect()))])).collect()));
@@ -2373,6 +2376,13 @@ fn check(argv: &[String]) -> Result<bool, String> {
         }
         for n in pcbcraft::barrier::review(&b) {
             println!("  isolation  {n}");
+        }
+        let moved = pcbcraft::outdated::moved_on(&a.board()?.with_extension("kicad_sch"));
+        for m in &moved {
+            println!("  module     {}", m.say());
+        }
+        if !moved.is_empty() {
+            println!("             what changed: modulecraft outdated {} (for the next revision, or before this one is ordered)", a.board()?.with_extension("kicad_sch").display());
         }
         print_access(&b, &a.board()?);
         print_fiducials(&b, &doc);
