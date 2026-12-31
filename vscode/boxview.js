@@ -249,7 +249,7 @@ const MATERIALS = ['PETG', 'ASA', 'PLA', 'PC'];
 
 function side() {
   if (!model) return;
-  const { box, measures: m, openings, facts, notes, screws, volume, ms } = model;
+  const { box, measures: m, openings, facts, notes, screws, holes, volume, ms } = model;
   const ops = box.openings || [];
   const asked = new Set(ops.flatMap(refsOf));
   const free = facts.parts.filter((p) => p.notable && !asked.has(p.ref));
@@ -264,6 +264,7 @@ function side() {
   if (m.process === 'fdm') lines.push(`<label title="What the own printer prints it of (skill print)">Material</label><select data-key="material">${MATERIALS.map((x) => `<option ${x === (box.material || 'PETG') ? 'selected' : ''}>${x}</option>`).join('')}</select>`);
   lines.push(`<label title="The spool's colour: for the picture only, the printer takes what is loaded">Colour</label><span class="row" style="margin:0"><input type="color" data-key="color" value="${esc(/^#[0-9a-f]{6}$/i.test(box.color || '') ? box.color : '#d8d2c4')}">${box.color ? '<button class="quiet x" data-uncolour title="No colour: the two greys">✕</button>' : ''}</span>`);
   lines.push(`<label>Screws</label><select data-key="screw">${['M2', 'M2.5', 'M3', 'none'].map((s) => `<option ${s === m.screw ? 'selected' : ''}>${s}</option>`).join('')}</select>`);
+  if (m.screw !== 'none' && holes.length) lines.push(`<label title="The mounting holes that take a screw. Untouched: every one the screw goes through that has no part over or under it">Through</label><span class="row small" style="margin:0">${holes.map((h) => `<label title="${esc(`${f1(h.drill)} mm hole${h.used ? '' : `: no screw, ${h.why}`}`)}"><input type="checkbox" data-hole="${esc(h.ref)}" ${h.used ? 'checked' : ''}>${esc(h.ref)}</label>`).join('')}${box.screw_holes ? '<button class="quiet x" data-anyhole title="Forget the choice: every hole that takes the screw">✕</button>' : ''}</span>`);
   for (const [k, label, title] of NUMBERS) {
     const set = box[k] != null;
     lines.push(`<label title="${esc(title)}">${label}</label><input type="number" step="0.1" min="0" data-key="${k}" value="${set ? box[k] : ''}" placeholder="${f2(m[k])}" title="${esc(title)}${set ? '' : ' (the default; type to set)'}">`);
@@ -375,6 +376,8 @@ $('#side').addEventListener('change', (e) => {
       else if (el.value === '') delete b[k];
       else b[k] = Number(el.value);
     });
+  } else if (el.dataset.hole) {
+    change((b) => (b.screw_holes = [...document.querySelectorAll('[data-hole]')].filter((x) => x.checked).map((x) => x.dataset.hole)));
   } else if (el.dataset.text) {
     const i = Number(el.dataset.text);
     const f = el.dataset.field;
@@ -406,6 +409,7 @@ $('#side').addEventListener('click', (e) => {
   if (b?.dataset.del != null) return change((x) => x.openings.splice(Number(b.dataset.del), 1));
   if (b?.dataset.deltext != null) return change((x) => x.texts.splice(Number(b.dataset.deltext), 1));
   if (b?.dataset.uncolour != null) return change((x) => delete x.color);
+  if (b?.dataset.anyhole != null) return change((x) => delete x.screw_holes);
   if (b?.dataset.newtext != null) {
     const t = { text: model.box.board.replace(/\.kicad_pcb$/, ''), on: point?.face || 'top' };
     if (point?.face) {
