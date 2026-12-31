@@ -264,7 +264,9 @@ sheet of its own:
 - Hidden fields on the box say where the copy came from: `Source` (the git remote, the path in the repository and
   the last commit that changed it, ` (modified)` when the file differs from it; the absolute path when git does not
   keep it), `Source_sha256` (of the bytes read) and `Source_version` (from `sheet.toml`). Comparing them with the
-  archive later tells whether it moved on.
+  archive later tells whether it moved on: for a sheet from ModuleCraft `pcbcraft check` says so in a `module` line, where
+  `modulecraft` is installed, and `modulecraft outdated BOARD` says what changed. Take the new sheet into the next
+  revision, or before this one is ordered; a board already made keeps its own.
 - `--nets 5V=+5V,SIG=IR_TX` draws a stub out of each named pin with the net at its end: a supply by its power
   symbol, any other name by a label, as `connect` does. Pins not named stay open and are listed (`open`); join them
   later with labels of the port's net above. A port the sheet does not have is refused. The schematic is read back
