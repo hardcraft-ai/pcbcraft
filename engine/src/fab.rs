@@ -314,6 +314,13 @@ pub fn fab_with(board_file: &Path, out_dir: &Path, variant: &str, base: Option<&
                     let _ = std::fs::copy(&pro, work.with_extension("kicad_pro"));
                 }
                 plot_from = work.clone();
+                // What is plotted is this pour, and no check has seen it before.
+                let (poured, _) = kicad::load(&work)?;
+                let open = crate::drc::check_poured(&poured).unconnected;
+                if !open.is_empty() {
+                    let names: Vec<&str> = open.iter().take(5).map(|u| poured.net_name(u.0)).collect();
+                    rep.warnings.push(format!("{} net(s) are open in the copper as poured: {}{} (pcbcraft fill BOARD, then pcbcraft check)", open.len(), names.join(", "), if open.len() > 5 { " …" } else { "" }));
+                }
             }
             Err(e) => rep.warnings.push(e),
         }

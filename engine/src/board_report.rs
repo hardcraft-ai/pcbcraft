@@ -331,7 +331,7 @@ pub fn report(board: &Board, path: &Path, sub: &Subject) -> Result<Made, String>
     let of = |kind: &str| -> Vec<&Note> { notes.notes.iter().filter(|n| n.kind == kind).collect() };
     let (purpose, decisions, warns, measures, open, plan, other) = (of("purpose"), of("decision"), of("warn"), of("measure"), of("open"), of("plan"), of("note"));
     let settled = of("done").len();
-    let check = drc::check(board);
+    let check = drc::check_poured(board);
     let proj = Project::of(path);
     let in_workspace = crate::workspace::holds(path);
     let points = if in_workspace { proj.points() } else { vec![] };

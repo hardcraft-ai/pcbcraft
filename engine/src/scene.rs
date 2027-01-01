@@ -345,7 +345,7 @@ pub fn place_event(board: &Board, st: &PlaceStat) -> Json {
 pub fn view(board: &Board, path: &std::path::Path, dirty: bool) -> Json {
     use crate::project::{self, Project};
     use crate::{drc, habits, workspace};
-    let rep = drc::check(board);
+    let rep = if dirty { drc::check(board) } else { drc::check_poured(board) };
     let mut j = scene(board);
     j.set("file", path.to_string_lossy().to_string().into());
     j.set("metrics", project::characterize(board, &rep));

@@ -261,7 +261,7 @@ pub fn papers(board: &Board, path: &Path, name: &str, rev: &str, released: bool,
 
 /// A proof of the board on paper, written into `dir` under the board's name and revision.
 pub fn write_proof(board: &Board, name: &str, rev: &str, paper: crate::proof::Paper, dir: &Path) -> Result<(PathBuf, crate::proof::Proof), String> {
-    let airwires = drc::check(board).airwires;
+    let airwires = drc::check_poured(board).airwires;
     let made = crate::proof::proof(board, paper, format!("{name} {rev}").trim(), &today(), &airwires)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dir.join(format!("{}-proof-{}.pdf", stem_of(name, rev), paper.name()));
@@ -298,7 +298,7 @@ pub fn release(path: &Path, rev: Option<&str>, name: Option<&str>, mut marked: M
         return Err(format!("{rev} has been released already: the next one is {}", proj.next_rev()));
     }
     let (b, mut doc) = kicad::load(path)?;
-    let chk = drc::check(&b);
+    let chk = drc::check_poured(&b);
     let near = chk.count("clearance") + chk.count("edge");
     if (chk.missing_links() > 0 || near > 0) && !accept {
         return Err(format!("not released: {} missing links and {near} places where copper is too near. Put them right, or accept them when they are as they should be", chk.missing_links()));
