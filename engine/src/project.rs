@@ -353,7 +353,7 @@ impl Project {
             return Ok(None);
         }
         let (b, _) = crate::kicad::load(&self.board_file)?;
-        let rep = drc::check(&b);
+        let rep = drc::check_poured(&b);
         self.save_point("before", "the board as it was before PCBCraft changed it", Json::Null, characterize(&b, &rep)).map(Some)
     }
 

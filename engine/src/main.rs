@@ -2227,7 +2227,10 @@ fn print_check(b: &Board, rep: &drc::Report) {
             (true, true) => " (its zone is filled and does not reach: after a change of copper fill again, pcbcraft fill)",
             _ => "",
         };
-        println!("  open       {} needs {} more link(s){}", b.net_name(*n), k, zone);
+        // Where a pour does not reach is hard to see: say where the nearest gap is.
+        let gap = if filled { rep.airwires.iter().find(|w| w.2 == *n) } else { None };
+        let gap = gap.map_or_else(String::new, |w| format!(", from ({:.2}, {:.2}) to ({:.2}, {:.2})", w.0.x, w.0.y, w.1.x, w.1.y));
+        println!("  open       {} needs {} more link(s){gap}{}", b.net_name(*n), k, zone);
     }
     if rep.unconnected.len() > 15 {
         println!("  … {} more", rep.unconnected.len() - 15);
@@ -2298,7 +2301,7 @@ fn check(argv: &[String]) -> Result<bool, String> {
             println!("schematic  none beside the board ({}): pin types and which chip a capacitor serves are guessed from net names", sch.file_name().unwrap_or_default().to_string_lossy());
         }
     }
-    let rep = drc::check(&b);
+    let rep = drc::check_poured(&b);
     // --hot: where the open links gather (GitHub #13).
     if a.has("hot") {
         let cell = a.num("cell")?.unwrap_or(project::HOT_CELL);
@@ -7182,7 +7185,7 @@ fn release_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &["accept", "again", "dark-ink", "light-ink"])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
-    print_check(&b, &drc::check(&b));
+    print_check(&b, &drc::check_poured(&b));
     // A release is of the design, not of the board alone: what the schematic says must be on it.
     let behind = behind_schematic(&path, &b);
     if !behind.is_empty() {
@@ -7433,7 +7436,7 @@ fn point_cmd(argv: &[String]) -> Result<bool, String> {
     let a = Args::parse(argv, &[])?;
     let path = a.board()?;
     let (b, _) = kicad::load(&path)?;
-    let rep = drc::check(&b);
+    let rep = drc::check_poured(&b);
     print_check(&b, &rep);
     save_point(&path, "manual", a.get("m").unwrap_or(""), Json::Null, project::characterize(&b, &rep))?;
     Ok(true)
@@ -11349,7 +11352,7 @@ fn fill_cmd(argv: &[String]) -> Result<bool, String> {
     let (b, _) = kicad::load(&out)?;
     let pieces: usize = b.zones.iter().map(|z| z.fills.len()).sum();
     println!("fill       {} zones poured by KiCad, {pieces} pieces of copper", b.zones.len());
-    let rep = drc::check(&b);
+    let rep = drc::check_poured(&b);
     print_check(&b, &rep);
     println!("wrote {}", out.display());
     record(&a, &out, &b, &rep, "fill", "zones poured", Json::Null)?;
@@ -11367,7 +11370,7 @@ fn fab_cmd(argv: &[String]) -> Result<bool, String> {
         }
     };
     let (b, _) = kicad::load(&path)?;
-    let chk = drc::check(&b);
+    let chk = drc::check_poured(&b);
     print_check(&b, &chk);
     let behind = behind_schematic(&path, &b);
     // Design variants: each into a folder of its own, named after it; "all" is every one.

@@ -258,6 +258,21 @@ pub(crate) fn pour_joins(poly: &[Pt], (lo, hi): (Pt, Pt), shape: &RBox) -> bool 
         })
 }
 
+/// Whether two pieces of poured copper of one net on one layer, each with the box round it, meet:
+/// a zone that gives way to another of its net is poured right up to it, so to touch is enough.
+fn pours_meet(a: &[Pt], (alo, ahi): (Pt, Pt), b: &[Pt], (blo, bhi): (Pt, Pt)) -> bool {
+    const TOUCH: f64 = 0.002;
+    if ahi.x < blo.x - TOUCH || alo.x > bhi.x + TOUCH || ahi.y < blo.y - TOUCH || alo.y > bhi.y + TOUCH {
+        return false;
+    }
+    let edge = |p: &[Pt], i: usize| (p[i], p[(i + 1) % p.len()]);
+    let near = |(p, q): (Pt, Pt), lo: Pt, hi: Pt| p.x.max(q.x) >= lo.x - TOUCH && p.x.min(q.x) <= hi.x + TOUCH && p.y.max(q.y) >= lo.y - TOUCH && p.y.min(q.y) <= hi.y + TOUCH;
+    let eb: Vec<(Pt, Pt)> = (0..b.len()).map(|i| edge(b, i)).filter(|&e| near(e, alo, ahi)).collect();
+    point_in_poly(a[0], b)
+        || point_in_poly(b[0], a)
+        || (0..a.len()).map(|i| edge(a, i)).filter(|&e| near(e, blo, bhi)).any(|e| eb.iter().any(|&f| near(e, Pt::new(f.0.x.min(f.1.x), f.0.y.min(f.1.y)), Pt::new(f.0.x.max(f.1.x), f.0.y.max(f.1.y))) && dist_seg_seg(e.0, e.1, f.0, f.1) <= TOUCH))
+}
+
 /// How far a via keeps from a surface pad of its own net, copper to copper, mm: the paste printed
 /// on the pad must not run into the hole. A via covered by solder mask needs a web of mask between
 /// it and the pad's opening; one left open in the mask needs more, since solder wicks into it.
@@ -296,17 +311,26 @@ pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
 }
 
 pub fn check(board: &Board) -> Report {
-    check_for(board, false)
+    check_for(board, false, false)
+}
+
+/// [`check`] of a board whose fills are those of its copper, as a file KiCad or `pcbcraft fill`
+/// has just poured: a plane then joins what its poured pieces join, not all that stands inside
+/// its outline, and a pin on a piece that vias have cut off is open (PCB-574). Not for a board
+/// whose copper has changed since: its fills know nothing of a new via.
+pub fn check_poured(board: &Board) -> Report {
+    check_for(board, false, true)
 }
 
 /// How many links are open, as [`check`] counts them, without the rest of what it looks at.
 pub fn open_links(board: &Board) -> usize {
-    check_for(board, true).missing_links()
+    check_for(board, true, false).missing_links()
 }
 
 /// [`check`], or with `links` only what it needs to say which links are open: what tidies a net
 /// asks that after each piece it takes up, and the rest of the check took the most of its time.
-fn check_for(board: &Board, links: bool) -> Report {
+/// With `poured` the fills are believed over the outlines of their zones.
+fn check_for(board: &Board, links: bool, poured: bool) -> Report {
     let rules = &board.rules;
     let ctx = Ctx { b: board, pads: board.abs_pads() };
     let mut items: Vec<Item> = Vec::new();
@@ -414,8 +438,8 @@ fn check_for(board: &Board, links: bool) -> Report {
 
     // A zone on a plane layer joins the vias and through-hole pads of its net that stand inside
     // its outline, and no others. Zones of one net that overlap on a layer are one piece of
-    // copper. This trusts each fill to be in one piece; KiCad's own check has the last word
-    // after filling.
+    // copper. This trusts each fill to be in one piece, until there is a fill to look at
+    // (`poured`): then what the pieces join is counted below, and the outline joins nothing.
     let plane_mask = board.plane_layer_mask();
     let keepouts = board.drawn_keepouts();
     let nz = board.zones.len();
@@ -443,6 +467,9 @@ fn check_for(board: &Board, links: bool) -> Report {
         };
         for l in (0..board.layers.len()).filter(|l| layers & (1 << l) != 0) {
             let Some(z) = board.zone_at(at, l, &keepouts).filter(|&z| board.zones[z].net == it.net) else { continue };
+            if poured && !board.zones[z].fills.is_empty() {
+                continue;
+            }
             let z = find(&mut piece, z);
             let ri = find(&mut uf, i);
             match zone_root.get(&z) {
@@ -461,6 +488,8 @@ fn check_for(board: &Board, links: bool) -> Report {
     // piece of it is one conductor, and whatever of its net stands in it (a via, a pad, the end
     // of a track on its layer) is joined through it. This is how a ground pour on an outer layer
     // connects, which no outline can tell.
+    type Piece<'a> = ((usize, usize), &'a [Pt], (Pt, Pt), usize);
+    let mut pieces: Vec<Piece> = Vec::new();
     for z in &board.zones {
         for (l, poly) in &z.fills {
             let bit = 1u32 << l;
@@ -471,6 +500,20 @@ fn check_for(board: &Board, links: bool) -> Report {
             }
             let within = |p: Pt| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && point_in_poly(p, poly);
             let mut root: Option<usize> = None;
+            if poured {
+                // Pieces of two zones of a net that meet are one conductor, with a pin in each
+                // of them or not.
+                let me = uf.len();
+                uf.push(me);
+                root = Some(me);
+                for &(_, other, ob, node) in pieces.iter().filter(|q| q.0 == (z.net, *l)) {
+                    if pours_meet(poly, (lo, hi), other, ob) {
+                        let (a, b) = (find(&mut uf, me), find(&mut uf, node));
+                        uf[a] = b;
+                    }
+                }
+                pieces.push(((z.net, *l), poly, (lo, hi), me));
+            }
             for (i, it) in items.iter().enumerate() {
                 if it.net != z.net {
                     continue;
