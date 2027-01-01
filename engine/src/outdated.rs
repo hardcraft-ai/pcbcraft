@@ -52,7 +52,7 @@ fn remembers(sch: &Path) -> bool {
 }
 
 /// ModuleCraft's command: beside this program, where a desktop app finds it too, else on the path.
-fn command() -> PathBuf {
+pub(crate) fn command() -> PathBuf {
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("modulecraft"))).filter(|p| p.is_file());
     beside.unwrap_or_else(|| "modulecraft".into())
 }
