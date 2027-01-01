@@ -479,7 +479,64 @@ pub fn from_texts(src: &str, project: Option<&str>, rules: Option<&str>) -> Resu
         board.class_layers = crate::classes::read_class_layers(txt);
         board.class_no_vias = crate::classes::read_no_vias(txt);
     }
+    net_ties(&mut board);
     Ok((board, doc))
+}
+
+/// A net tie is copper of two nets at once: a drawing from one pad of its footprint to another.
+/// Given to the one net it would shut the other out of its own pad, and to which one would hang
+/// on the order the pads stand in. Each net keeps its pad, and of the copper between them stays,
+/// as copper of no net, what lies further from both pads than their clearance: a track of either
+/// net that ends on its pad is clear of it, and a third net finds no way across. Where nothing
+/// stays, the clearance to the two pads leaves it none, unless its class keeps less than the
+/// board's default.
+///
+/// Only copper that keeps between the pads it joins is a tie. What reaches past them, an antenna
+/// from its feed to ground or a shield, is a shape of its own and stays whole.
+fn net_ties(board: &mut Board) {
+    for k in 0..board.parts.len() {
+        let pads = &board.parts[k].pads;
+        let bounds = |p: &Pad| RBox { c: p.pos, hx: p.hx, hy: p.hy, r: p.r, rot: p.rot }.aabb();
+        // For each drawing that is a tie, its place among the pads and what is left of it.
+        let mut ties: Vec<(usize, Vec<Pad>)> = Vec::new();
+        for (i, g) in pads.iter().enumerate().filter(|(_, g)| g.name.is_empty() && g.kind == PadKind::Smd) {
+            let b = bounds(g);
+            let mut met: Vec<(Aabb, usize)> =
+                pads.iter().filter(|p| !p.name.is_empty() && p.net != NO_NET && p.layers & g.layers != 0).map(|p| (bounds(p), p.net)).filter(|(a, _)| a.overlap(&b) > 0.0).collect();
+            if met.iter().all(|m| m.1 == met[0].1) {
+                continue;
+            }
+            let mut hull = Aabb::empty();
+            for (a, _) in &met {
+                hull.add(a.lo);
+                hull.add(a.hi);
+            }
+            let hull = hull.grow(0.05);
+            if b.lo.x < hull.lo.x || b.lo.y < hull.lo.y || b.hi.x > hull.hi.x || b.hi.y > hull.hi.y {
+                continue;
+            }
+            let upright = hull.h() > hull.w();
+            let span = |a: &Aabb| if upright { (a.lo.y, a.hi.y) } else { (a.lo.x, a.hi.x) };
+            met.sort_by(|p, q| span(&p.0).0.total_cmp(&span(&q.0).0));
+            let mut left = Vec::new();
+            for w in met.windows(2) {
+                let ((a, na), (c, nc)) = (&w[0], &w[1]);
+                let same = na == nc;
+                let gap = |n: usize| if same { 0.0 } else { board.pair_clearance(n, NO_NET) };
+                let (lo, hi) = (span(a).1 + gap(*na), span(c).0 - gap(*nc));
+                if hi - lo <= 1e-6 {
+                    continue;
+                }
+                let area = if upright { Aabb { lo: Pt::new(b.lo.x, lo), hi: Pt::new(b.hi.x, hi) } } else { Aabb { lo: Pt::new(lo, b.lo.y), hi: Pt::new(hi, b.hi.y) } };
+                left.push(Pad { net: if same { *na } else { NO_NET }, pos: area.center(), hx: area.w() / 2.0, hy: area.h() / 2.0, ..g.clone() });
+            }
+            ties.push((i, left));
+        }
+        let pads = &mut board.parts[k].pads;
+        for (i, left) in ties.into_iter().rev() {
+            pads.splice(i..=i, left);
+        }
+    }
 }
 
 /// The board read again from a document changed in place: as `load` reads the file at `path`
