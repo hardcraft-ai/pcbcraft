@@ -333,6 +333,24 @@ pub(crate) fn open_by_pour(board: &Board, pour: &crate::torn::Pour) -> HashMap<u
     check_for(board, true, Planes::Pour(pour)).unconnected.into_iter().collect()
 }
 
+/// The surface pads of a net that none of its copper comes to: no track or via of the net on the
+/// pad, nor a pour. Part and pad of each.
+pub fn bare_pads(b: &Board, net: usize) -> Vec<(usize, usize)> {
+    let on = |layers: u32, l: usize| layers & (1 << l) != 0;
+    let pads = b.abs_pads();
+    let bare = |p: &AbsPad| {
+        // A line comes to the pad when it ends on it, or passes over its middle.
+        let inner = p.shape.hx.min(p.shape.hy);
+        let meets = |a: Pt, c: Pt, half: f64| p.shape.sdf(a) <= half || p.shape.sdf(c) <= half || dist_pt_seg(p.shape.c, a, c) <= inner + half;
+        let track = || b.tracks.iter().any(|t| t.net == net && on(p.layers, t.layer) && meets(t.a, t.b, t.width / 2.0));
+        let via = || b.vias.iter().any(|v| v.net == net && p.shape.sdf(v.pos) <= v.dia / 2.0);
+        let poured = |f: &[Pt]| point_in_poly(p.shape.c, f) || (0..f.len()).any(|i| meets(f[i], f[(i + 1) % f.len()], 0.0));
+        let pour = || b.zones.iter().filter(|z| z.net == net).flat_map(|z| &z.fills).any(|(l, f)| on(p.layers, *l) && poured(f));
+        !track() && !via() && !pour()
+    };
+    pads.iter().filter(|p| p.net == net && p.kind == PadKind::Smd && bare(p)).map(|p| (p.part, p.pad)).collect()
+}
+
 /// The nets with links open as [`check`] counts them, by net.
 pub(crate) fn open_by_outline(board: &Board) -> HashMap<usize, usize> {
     check_for(board, true, Planes::Outline).unconnected.into_iter().collect()

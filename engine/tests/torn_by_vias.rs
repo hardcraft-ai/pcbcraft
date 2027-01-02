@@ -104,3 +104,18 @@ fn pieces_of_a_plane_that_do_not_meet_are_joined_by_a_track() {
     assert!(b.tracks.iter().all(|t| t.net == 1 && !t.locked) && !b.tracks.is_empty());
     assert_eq!(drc::check(&b).faults(), 0);
 }
+
+/// A pad that no copper of its net comes to is named, so that another pour is not advised for it.
+#[test]
+fn a_pad_nothing_comes_to_is_bare() {
+    let mut b = board();
+    let names = |b: &Board| -> Vec<String> { drc::bare_pads(b, 2).iter().map(|&(q, _)| b.parts[q].refdes.clone()).collect() };
+    assert_eq!(names(&b), ["A1", "A2"]);
+    b.vias.push(via(21.5, 10.0));
+    assert_eq!(names(&b), ["A1"]);
+    let track = |x: f64, layer: usize| pcbcraft::board::Track { a: Pt::new(x, 8.0), b: Pt::new(x, 12.0), width: 0.2, layer, net: 2, locked: false };
+    b.tracks.push(track(18.5, 3));
+    assert_eq!(names(&b), ["A1"], "a track on another layer does not come to it");
+    b.tracks.push(track(18.5, 0));
+    assert!(names(&b).is_empty(), "one that passes over it does");
+}

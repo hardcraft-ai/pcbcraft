@@ -2227,12 +2227,26 @@ fn print_check(b: &Board, rep: &drc::Report) {
         let filled = b.zones.iter().any(|z| z.net == *n && !z.fills.is_empty());
         let zone = match (b.zone_layers(*n) != 0, filled) {
             (true, false) => " (has a zone that is not filled: pcbcraft fill, and check again)",
-            (true, true) => " (its zone is filled and does not reach: after a change of copper fill again, pcbcraft fill)",
+            (true, true) => " (its zone is filled and does not reach: after a change of copper fill again, pcbcraft fill; else it wants a via or a track there)",
             _ => "",
         };
         // Where a pour does not reach is hard to see: say where the nearest gap is.
         let gap = if filled { rep.airwires.iter().find(|w| w.2 == *n) } else { None };
-        let gap = gap.map_or_else(String::new, |w| format!(", from ({:.2}, {:.2}) to ({:.2}, {:.2})", w.0.x, w.0.y, w.1.x, w.1.y));
+        let gap = gap.map_or_else(String::new, |w| {
+            let at = |p: pcbcraft::geom::Pt| {
+                let pad = b.abs_pads().iter().find(|q| q.net == *n && q.shape.sdf(p) <= 0.0).map(|q| format!(" {}.{}", b.parts[q.part].refdes, b.parts[q.part].pads[q.pad].name));
+                format!("({:.2}, {:.2}){}", p.x, p.y, pad.unwrap_or_default())
+            };
+            format!(", from {} to {}", at(w.0), at(w.1))
+        });
+        // Pads nothing comes to account for the links: another pour would not help them.
+        let bare = if filled || b.zone_layers(*n) == 0 { drc::bare_pads(b, *n) } else { Vec::new() };
+        let zone = if (1..=*k).contains(&bare.len()) {
+            let names: Vec<String> = bare.iter().map(|&(q, d)| format!("{}.{}", b.parts[q].refdes, b.parts[q].pads[d].name)).collect();
+            format!(" (no track, via or pour comes to pad {}: pcbcraft exits BOARD {} says what is in its way)", short_list(&names, 6), names[0])
+        } else {
+            zone.to_string()
+        };
         println!("  open       {} needs {} more link(s){gap}{}", b.net_name(*n), k, zone);
     }
     if rep.unconnected.len() > 15 {
