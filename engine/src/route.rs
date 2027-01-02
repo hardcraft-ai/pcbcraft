@@ -618,6 +618,9 @@ pub struct Router {
     rescue_jobs: usize,
     /// The rescue on many cores: threads, nets that gained nothing on the side, nets tried.
     pub rescue_side: (usize, usize, usize),
+    /// How many links the net being routed may leave open before the rest of it is not worth
+    /// searching for: the rescue puts nets back, and an exchange already lost stays lost.
+    may_miss: usize,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
     /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
@@ -2636,6 +2639,7 @@ impl Router {
             rescue_seconds: params.rescue_seconds,
             rescue_jobs: params.rescue_jobs,
             rescue_side: (0, 0, 0),
+            may_miss: usize::MAX,
             fans_used: fans,
             in_pad,
             in_pad_missed,
@@ -3032,6 +3036,7 @@ impl Router {
         let full = [0, 0, self.nx as i32 - 1, self.ny as i32 - 1];
         let mut paths: Vec<Path>;
         let mut bridges_open = 0;
+        let mut missed = 0;
         'restart: loop {
             paths = Vec::new();
             self.vgen += 1;
@@ -3096,7 +3101,12 @@ impl Router {
                             paths.push(Path { nodes, from: Some(t), to: None });
                         }
                         Err(_) if !hard => terms[t].cells.clear(),
-                        Err(_) => {}
+                        Err(_) => {
+                            missed += 1;
+                            if missed > self.may_miss {
+                                break 'restart;
+                            }
+                        }
                     }
                 }
                 // Pieces of plane copper that only this net's lumps can join: a track from what
@@ -3188,7 +3198,12 @@ impl Router {
                         }
                         terms[t].cells.clear();
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        missed += 1;
+                        if missed > self.may_miss {
+                            break 'restart;
+                        }
+                    }
                 }
             }
             break;
@@ -3624,10 +3639,17 @@ impl Router {
                     order.reverse();
                 }
                 for &nj in &order {
+                    // As many open as before is no gain, and putting back the rest opens no fewer:
+                    // the searches that fail are the long ones, each over the whole board.
+                    if after >= before {
+                        break;
+                    }
+                    self.may_miss = before - after - 1;
                     self.route_net(nj, true);
                     self.stamp(nj);
                     after += self.nets[nj].missing;
                 }
+                self.may_miss = usize::MAX;
             }
             // Only a net that got through and whose blockers all came back counts. (One
             // that did not get through still lies across the others: it must go back.)
@@ -4447,6 +4469,7 @@ impl Router {
             rescue_seconds: params.rescue_seconds,
             rescue_jobs: params.rescue_jobs,
             rescue_side: (0, 0, 0),
+            may_miss: usize::MAX,
             fans_used: 0,
             in_pad: 0,
             in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: FLUVA sets no vias in pads")).collect(),
