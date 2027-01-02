@@ -223,6 +223,22 @@ pub struct Tear {
     pub loose: usize,
 }
 
+/// The nets a pour would leave with more pieces than the outlines of their planes tell, and by
+/// how many.
+fn loose_by(b: &Board, pour: &Pour) -> HashMap<usize, usize> {
+    let told = drc::open_by_outline(b);
+    drc::open_by_pour(b, pour).into_iter().map(|(n, o)| (n, o.saturating_sub(told.get(&n).copied().unwrap_or(0)))).filter(|x| x.1 > 0).collect()
+}
+
+/// The nets whose planes lie in pieces with pins on them that nothing joins, and how many links
+/// that leaves open beyond those the check counts before a pour.
+pub fn loose(b: &Board) -> HashMap<usize, usize> {
+    match b.plane_layer_mask() {
+        0 => HashMap::new(),
+        mask => loose_by(b, &Pour::of(b, mask)),
+    }
+}
+
 /// The planes of `after` that the vias it has and `before` has not would tear: a net that a pour
 /// would leave with more pieces than its outlines tell, by more than on `before`. Empty also when
 /// nothing new stands in a plane.
@@ -235,11 +251,7 @@ pub fn tears(before: &Board, after: &Board) -> Vec<Tear> {
         return Vec::new();
     }
     let (was, now) = (Pour::of(before, mask), Pour::of(after, mask));
-    let hidden = |b: &Board, pour: &Pour| -> HashMap<usize, usize> {
-        let told = drc::open_by_outline(b);
-        drc::open_by_pour(b, pour).into_iter().map(|(n, o)| (n, o.saturating_sub(told.get(&n).copied().unwrap_or(0)))).collect()
-    };
-    let (h0, h1) = (hidden(before, &was), hidden(after, &now));
+    let (h0, h1) = (loose_by(before, &was), loose_by(after, &now));
     let mut out = Vec::new();
     let mut torn: Vec<usize> = h1.iter().filter(|(n, &o)| o > h0.get(n).copied().unwrap_or(0)).map(|(&n, _)| n).collect();
     torn.sort();

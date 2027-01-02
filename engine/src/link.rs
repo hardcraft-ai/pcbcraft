@@ -370,6 +370,53 @@ pub fn mend_whole(b: &mut Board, start: &Board, p: &RouteParams, seconds: f64, s
     }
 }
 
+/// Planes that lie in pieces still when a run is done and tidied are joined by tracks on the
+/// signal layers (PCB-581): those the run left so, counted from `start`, and of the nets asked
+/// those that came so. Nothing else is touched, and what is laid is kept only when it joins
+/// pieces and brings no fault. The lines to say.
+pub fn bridge(b: &mut Board, start: &Board, ask: &Ask, p: &RouteParams, seconds: f64) -> Vec<String> {
+    let was = crate::torn::loose(b);
+    if was.is_empty() {
+        return Vec::new();
+    }
+    let mut nets: Vec<usize> = crate::torn::tears(start, b).iter().map(|t| t.net).chain(ask.nets.iter().copied().filter(|n| was.contains_key(n))).collect();
+    nets.sort();
+    nets.dedup();
+    let t0 = std::time::Instant::now();
+    let mut said = Vec::new();
+    for net in nets {
+        let left = seconds - t0.elapsed().as_secs_f64();
+        if left <= 0.0 {
+            break;
+        }
+        let mut nb = b.clone();
+        let held = crate::board::Held::loose(&nb, |_| true, |_| true);
+        nb.hold(&held);
+        let fences = nb.keepouts.len();
+        nb.keepouts.extend(ask.fence.iter().cloned());
+        // The grid router: it is the one that knows of the pieces.
+        let q = RouteParams { router: RouterKind::Grid, keep: true, only_nets: vec![net], in_pieces: vec![net], fanout_pitch: 0.0, max_minutes: left / 60.0, ..p.clone() };
+        crate::route::route(&mut nb, &q, &mut |_, _| true);
+        nb.keepouts.truncate(fences);
+        nb.release(&held);
+        let (before, after) = (drc::check(b), drc::check(&nb));
+        let now = crate::torn::loose(&nb);
+        let count = |m: &std::collections::HashMap<usize, usize>| m.values().sum::<usize>();
+        let (had, has) = (count(&was), count(&now));
+        let bad = |r: &drc::Report| r.faults() + r.count("dangling");
+        let on = || (0..b.layers.len()).filter(|&l| b.plane_layer_mask() & b.zone_layers(net) & (1 << l) != 0).map(|l| b.layers[l].as_str()).collect::<Vec<_>>().join(", ");
+        if has < count(&crate::torn::loose(b)) && after.missing_links() <= before.missing_links() && bad(&after) <= bad(&before) {
+            let (t, v) = (nb.tracks.len() - b.tracks.len(), nb.vias.len() - b.vias.len());
+            let rest = now.get(&net).copied().unwrap_or(0);
+            said.push(format!("bridged    {} on {} lay in pieces that do not meet: joined with {t} track(s) and {v} via(s){}", b.net_name(net), on(), if rest > 0 { format!(", {rest} still loose") } else { String::new() }));
+            *b = nb;
+        } else if had > 0 {
+            said.push(format!("bridged    {} on {} lies in pieces that do not meet, and no way was found to join them with a track", b.net_name(net), on()));
+        }
+    }
+    said
+}
+
 /// The planes torn, in words: net, layer and the places of the vias.
 fn tear_list(b: &Board, torn: &[crate::torn::Tear]) -> String {
     let each: Vec<String> = torn
