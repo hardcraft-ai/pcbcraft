@@ -113,7 +113,7 @@ fn a_via_keeps_its_distance_from_the_holes_the_footprint_has_in_its_heat_pad() {
 fn a_heat_pad_gets_vias_down_to_the_pour_of_its_net_where_they_clear() {
     let mut b = board(2.4);
     assert!(pcbcraft::heat::lay(&mut b, &RouteParams::default()).is_empty(), "no copper of its net waits below");
-    b.zones.push(pcbcraft::board::Zone { net: 1, layers: 2, area: 280.0, polys: vec![[(0.0, 0.0), (20.0, 0.0), (20.0, 14.0), (0.0, 14.0)].map(|(x, y)| Pt::new(x, y)).to_vec()], priority: 0, fills: Vec::new() });
+    b.zones.push(pcbcraft::board::Zone { net: 1, layers: 2, area: 280.0, polys: vec![[(0.0, 0.0), (20.0, 0.0), (20.0, 14.0), (0.0, 14.0)].map(|(x, y)| Pt::new(x, y)).to_vec()], priority: 0, fills: Vec::new(), gap: 0.0, min_width: 0.25 });
     // A track of another net under one corner of the pad.
     b.tracks.push(pcbcraft::board::Track { a: Pt::new(6.5, 2.0), b: Pt::new(6.5, 6.0), width: 0.2, layer: 1, net: 2, locked: true });
     let faults = drc::check(&b).faults();

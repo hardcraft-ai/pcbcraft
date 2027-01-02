@@ -627,6 +627,8 @@ pcbcraft: automatic placement and routing for KiCad boards
       --cut-pour N         how much dearer a step is across another net's pour on a signal layer,
                            where no plane of that net joins what the track cuts apart (default 1 =
                            twice as dear, 0 = pours left out of account)
+      --no-mend            leave vias where they cut a plane apart. Otherwise their nets are
+                           joined again round those places, with --link and after a whole routing
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
@@ -3180,7 +3182,13 @@ fn route_link(a: &Args) -> Result<Linked, String> {
         println!("{why}");
         return Ok(Linked { written: false, good: false });
     }
+    if !a.has("no-mend") {
+        link::mend(&mut b, &start, &mut done, &ask, &p, 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1), &|l| println!("{l}"));
+    }
     pcbcraft::finish::finish_run(&mut b, &before, &done, &ask, &walls, &p, &finish_of(a), &|l| println!("{l}"));
+    if let Some(l) = link::torn_line(&start, &b) {
+        println!("{l}");
+    }
     save_over(&b, &doc, &path, &out, &kicad::SaveOptions::default())?;
     for &n in &done.reopened {
         println!("  open again {}: joined, then open after the tidy", b.net_name(n));
@@ -3356,7 +3364,7 @@ fn corridors_cmd(argv: &[String]) -> Result<bool, String> {
 }
 
 /// The words of route that stand alone.
-const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way", "no-heat-vias", "no-thin"];
+const ROUTE_FLAGS: &[&str] = &["no-planes", "quiet", "rest", "no-centre", "no-axial", "no-habits", "blind", "anew", "no-tighten", "any-angle", "no-corridors", "no-beside", "one-way", "no-heat-vias", "no-thin", "no-mend"];
 
 /// The words of a run to keep with a corridor: all but the board, where it is written and the
 /// corridor's own name.
@@ -3892,6 +3900,11 @@ impl RouteRun<'_> {
                 pcbcraft::finish::tighten_after(&mut b, &before, &finish(), p.router == route::RouterKind::Free, &|l| println!("{l}"));
             }
         }
+        if !a.has("no-mend") {
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
+            let seconds = 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1);
+            pcbcraft::link::mend_whole(&mut b, &before, &p, if left > 0.0 { seconds.min(left) } else { seconds }, &|l| println!("{l}"));
+        }
         for l in pcbcraft::link::lay_kept(&mut b, &r.in_pad_kept, &p) {
             println!("{l}");
         }
@@ -3905,6 +3918,9 @@ impl RouteRun<'_> {
         if let Some(was) = thinned {
             let r = pcbcraft::thin::grow_back(&mut b, was);
             println!("widened    {:.1} mm of track to its class's width, {:.1} mm part of the way, {:.1} mm left thin for want of room", r.full_mm, r.wider_mm, r.kept_mm);
+        }
+        if let Some(l) = pcbcraft::link::torn_line(&before, &b) {
+            println!("{l}");
         }
         b.release(&held);
         Ok(Routed { b, r, p })

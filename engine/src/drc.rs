@@ -311,7 +311,7 @@ pub fn via_pad_gap(board: &Board, pad_layers: u32) -> f64 {
 }
 
 pub fn check(board: &Board) -> Report {
-    check_for(board, false, false)
+    check_for(board, false, Planes::Outline)
 }
 
 /// [`check`] of a board whose fills are those of its copper, as a file KiCad or `pcbcraft fill`
@@ -319,18 +319,40 @@ pub fn check(board: &Board) -> Report {
 /// its outline, and a pin on a piece that vias have cut off is open (PCB-574). Not for a board
 /// whose copper has changed since: its fills know nothing of a new via.
 pub fn check_poured(board: &Board) -> Report {
-    check_for(board, false, true)
+    check_for(board, false, Planes::Filled)
 }
 
 /// How many links are open, as [`check`] counts them, without the rest of what it looks at.
 pub fn open_links(board: &Board) -> usize {
-    check_for(board, true, false).missing_links()
+    check_for(board, true, Planes::Outline).missing_links()
+}
+
+/// The nets with links open when each plane joins what its copper would once poured round the
+/// board's copper as it is now (`torn::Pour`), by net.
+pub(crate) fn open_by_pour(board: &Board, pour: &crate::torn::Pour) -> HashMap<usize, usize> {
+    check_for(board, true, Planes::Pour(pour)).unconnected.into_iter().collect()
+}
+
+/// The nets with links open as [`check`] counts them, by net.
+pub(crate) fn open_by_outline(board: &Board) -> HashMap<usize, usize> {
+    check_for(board, true, Planes::Outline).unconnected.into_iter().collect()
+}
+
+/// What tells which pins a plane joins.
+enum Planes<'a> {
+    /// The outline of its zone: all that stands in it.
+    Outline,
+    /// The fills of the file.
+    Filled,
+    /// The copper a pour would leave, reckoned.
+    Pour(&'a crate::torn::Pour),
 }
 
 /// [`check`], or with `links` only what it needs to say which links are open: what tidies a net
 /// asks that after each piece it takes up, and the rest of the check took the most of its time.
-/// With `poured` the fills are believed over the outlines of their zones.
-fn check_for(board: &Board, links: bool, poured: bool) -> Report {
+/// `planes` says what a plane joins.
+fn check_for(board: &Board, links: bool, planes: Planes) -> Report {
+    let poured = matches!(planes, Planes::Filled);
     let rules = &board.rules;
     let ctx = Ctx { b: board, pads: board.abs_pads() };
     let mut items: Vec<Item> = Vec::new();
@@ -455,6 +477,7 @@ fn check_for(board: &Board, links: bool, poured: bool) -> Report {
         }
     }
     let mut zone_root: HashMap<usize, usize> = HashMap::new();
+    let mut pour_root: HashMap<(usize, u32), usize> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         if it.net == NO_NET || board.zone_layers(it.net) & plane_mask == 0 {
             continue;
@@ -463,11 +486,35 @@ fn check_for(board: &Board, links: bool, poured: bool) -> Report {
             Kind::Via(v) => (board.vias[v].pos, it.layers & plane_mask),
             Kind::Pad(p) if ctx.pads[p].kind == PadKind::Thru => (ctx.pads[p].shape.c, plane_mask),
             Kind::Pad(p) => (ctx.pads[p].shape.c, it.layers & plane_mask),
-            Kind::Seg(_) => continue,
+            Kind::Seg(t) => {
+                // A track on a plane layer that ends in the pour of its net is joined by it.
+                if let Planes::Pour(pour) = planes {
+                    let t = &board.tracks[t];
+                    for part in [t.a, t.b].iter().filter(|_| plane_mask & (1 << t.layer) != 0).flat_map(|&e| pour.parts(t.layer, it.net, &RBox::circle(e, t.width / 2.0))) {
+                        let r = *pour_root.entry((t.layer, part)).or_insert(i);
+                        let (ri, rr) = (find(&mut uf, i), find(&mut uf, r));
+                        uf[ri] = rr;
+                    }
+                }
+                continue;
+            }
         };
         for l in (0..board.layers.len()).filter(|l| layers & (1 << l) != 0) {
             let Some(z) = board.zone_at(at, l, &keepouts).filter(|&z| board.zones[z].net == it.net) else { continue };
             if poured && !board.zones[z].fills.is_empty() {
+                continue;
+            }
+            if let Planes::Pour(pour) = planes {
+                let shape = match it.kind {
+                    Kind::Via(v) => RBox::circle(at, board.vias[v].dia / 2.0),
+                    Kind::Pad(p) => ctx.pads[p].shape,
+                    Kind::Seg(_) => continue,
+                };
+                for part in pour.parts(l, it.net, &shape) {
+                    let r = *pour_root.entry((l, part)).or_insert(i);
+                    let (ri, rr) = (find(&mut uf, i), find(&mut uf, r));
+                    uf[ri] = rr;
+                }
                 continue;
             }
             let z = find(&mut piece, z);
@@ -492,6 +539,10 @@ fn check_for(board: &Board, links: bool, poured: bool) -> Report {
     let mut pieces: Vec<Piece> = Vec::new();
     for z in &board.zones {
         for (l, poly) in &z.fills {
+            // The pour reckoned takes the place of a plane's old fill.
+            if matches!(planes, Planes::Pour(_)) && plane_mask & (1 << l) != 0 {
+                continue;
+            }
             let bit = 1u32 << l;
             let (mut lo, mut hi) = (poly[0], poly[0]);
             for p in poly {

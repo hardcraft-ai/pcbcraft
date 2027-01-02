@@ -1744,6 +1744,9 @@ pub fn corridor_route(params: String, state: &App) -> Result<String, String> {
         let before = crate::finish::without(&start, &done.taken_up);
         let f = crate::finish::Finish { own_size: ask.width.is_some() || ask.gap.is_some(), matched: crate::finish::matched_nets(&s.path), ..Default::default() };
         crate::finish::finish_run(&mut b, &before, &done, &ask, &laid.walls, &p, &f, &|l| lines.borrow_mut().push(l));
+        if let Some(l) = crate::link::torn_line(&start, &b) {
+            lines.borrow_mut().push(l);
+        }
         let open: usize = drc::check(&b).unconnected.iter().filter(|u| ask.nets.contains(&u.0) && !ask.away.iter().any(|a| a.0 == u.0)).map(|u| u.1).sum();
         s.board = b;
         s.router = None;
