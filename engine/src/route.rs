@@ -402,7 +402,7 @@ impl Term {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Path {
     nodes: Vec<u32>,
     from: Option<usize>,
@@ -621,6 +621,8 @@ pub struct Router {
     /// How many links the net being routed may leave open before the rest of it is not worth
     /// searching for: the rescue puts nets back, and an exchange already lost stays lost.
     may_miss: usize,
+    /// Room for the flood round a goal (`shut_in`).
+    pocket: Vec<u32>,
     /// How many of them a track came to use; the others gave their room back.
     pub fans_used: usize,
     /// Of the escapes, vias set in the pad of a ball boxed in by its neighbours.
@@ -673,6 +675,8 @@ struct Carried {
 /// A listener for the copper of single nets: the net, its tracks and its vias.
 /// How many open nets the rescue takes at a time when it tries them side by side.
 const RESCUE_BATCH: usize = 8;
+/// How many cells of the pocket round a goal are looked at before it is taken for open.
+const POCKET: usize = 4000;
 
 pub type Tap = Box<dyn FnMut(usize, Vec<Track>, Vec<Via>) + Send>;
 
@@ -2640,6 +2644,7 @@ impl Router {
             rescue_jobs: params.rescue_jobs,
             rescue_side: (0, 0, 0),
             may_miss: usize::MAX,
+            pocket: Vec::new(),
             fans_used: fans,
             in_pad,
             in_pad_missed,
@@ -2719,6 +2724,78 @@ impl Router {
         }
         v.reverse();
         v
+    }
+
+    /// Whether the goal is shut in: a flood back from its cells comes to an end before it meets a
+    /// source, with no track allowed over another net's copper. A search for a goal like that goes
+    /// over the whole board to find nothing; the pocket round the goal is small. What the flood
+    /// may step on is never less than what the search may, so a goal called shut in is one the
+    /// search would not reach. False also where the pocket is larger than is worth a look.
+    fn shut_in(&mut self, net: u16, k: usize, sources: &[u32], cells: &[u32]) -> bool {
+        self.sgen += 1;
+        let sg = self.sgen;
+        for &s in sources {
+            self.seen[s as usize] = sg;
+        }
+        let plane = self.plane;
+        let enter = |r: &Router, n: usize| {
+            let hd = r.hard_t[k][n];
+            (hd == FREE || hd == net) && r.occ_t[k][n] == 0
+        };
+        let mut todo = std::mem::take(&mut self.pocket);
+        todo.clear();
+        let mut met = false;
+        for &c in cells {
+            let n = c as usize;
+            met |= self.seen[n] == sg;
+            if self.closed[n] != sg && enter(self, n) {
+                self.closed[n] = sg;
+                todo.push(c);
+            }
+        }
+        let mut i = 0;
+        while !met && i < todo.len() {
+            if todo.len() > POCKET {
+                met = true;
+                break;
+            }
+            let n = todo[i] as usize;
+            i += 1;
+            for d in 0..8 {
+                let nn = (n as i64 + self.off[d]) as usize;
+                if self.seen[nn] == sg {
+                    met = true;
+                    break;
+                }
+                if self.closed[nn] != sg && enter(self, nn) {
+                    self.closed[nn] = sg;
+                    todo.push(nn as u32);
+                }
+            }
+            let (l, c) = (n / plane, n % plane);
+            if self.vblock[c] == self.vgen {
+                continue;
+            }
+            for l2 in (0..self.nl).filter(|&l2| l2 != l) {
+                let nn = l2 * plane + c;
+                let source = self.seen[nn] == sg;
+                // No track runs on a plane, and a via that ends on one leads nowhere from there.
+                if self.closed[nn] == sg || !(source || (self.roles[l2] != LayerRole::Plane && enter(self, nn))) || self.via_range(self.span(l, l2)).any(|vi| {
+                    let hv = self.hard_v[k][vi * plane + c];
+                    self.occ_v[k][vi * plane + c] > 0 || (self.cov_holes.is_empty() && hv != FREE && hv != net)
+                }) {
+                    continue;
+                }
+                if source {
+                    met = true;
+                    break;
+                }
+                self.closed[nn] = sg;
+                todo.push(nn as u32);
+            }
+        }
+        self.pocket = todo;
+        !met
     }
 
     /// Cheapest path from any source to the goal. `Err` carries the number of cells searched.
@@ -3177,8 +3254,9 @@ impl Router {
                     break;
                 }
                 let c = terms[t].center;
-                let mut r = self.search(net, k, &tree, Goal::Cells(&terms[t].cells), c, hard, win);
-                if r.is_err() && win != full {
+                let shut = hard && self.shut_in(net, k, &tree, &terms[t].cells);
+                let mut r = if shut { Err(0) } else { self.search(net, k, &tree, Goal::Cells(&terms[t].cells), c, hard, win) };
+                if r.is_err() && !shut && win != full {
                     r = self.search(net, k, &tree, Goal::Cells(&terms[t].cells), c, hard, full);
                 }
                 match r {
@@ -3608,6 +3686,7 @@ impl Router {
     /// links stayed open with every other net yielding (held up by fixed copper).
     fn rescue_net(&mut self, ni: usize, t0: &Instant, budget: f64) -> (bool, usize) {
         let mut walled = 0;
+        let mut asked: Vec<(Vec<Path>, Vec<usize>)> = Vec::new();
         // A few ways of asking: how dear crossing another net is decides which nets are
         // crossed, and the order in which they come back decides who gets the room.
         for (attempt, &(cross, long_first)) in [(3.0f32, false), (0.7, false), (12.0, true), (3.0, true)].iter().enumerate() {
@@ -3629,14 +3708,19 @@ impl Router {
             let before = mine.1 + theirs.iter().map(|t| t.1).sum::<usize>();
             let mut after = self.nets[ni].missing;
             let through = after < mine.1;
-            if through {
+            let mut order = blockers.clone();
+            order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
+            if long_first {
+                order.reverse();
+            }
+            // Another price may give the same way through and the same nets to put back in the
+            // same order: that has been answered.
+            if through && asked.iter().any(|(ways, nets)| *nets == order && *ways == self.nets[ni].paths) {
+                after = before;
+            } else if through {
+                asked.push((self.nets[ni].paths.clone(), order.clone()));
                 for &nj in &blockers {
                     self.ripup(nj);
-                }
-                let mut order = blockers.clone();
-                order.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
-                if long_first {
-                    order.reverse();
                 }
                 for &nj in &order {
                     // As many open as before is no gain, and putting back the rest opens no fewer:
@@ -3707,6 +3791,10 @@ impl Router {
         // The batch is the same on every machine, so the result does not hang on the cores.
         let threads = self.rescue_threads();
         let mut side = 0;
+        // What a try finds hangs on the copper alone: a net tried in vain is not tried again
+        // before another gains. `state` counts the gains, `vain` has the count each was tried at.
+        let mut state = 0usize;
+        let mut vain = vec![usize::MAX; self.nets.len()];
         'rounds: for round in 0..3 {
             let mut open: Vec<usize> = (0..self.nets.len()).filter(|&ni| self.nets[ni].missing > 0).collect();
             open.sort_by(|&a, &b| self.nets[a].len_est.total_cmp(&self.nets[b].len_est).then(a.cmp(&b)));
@@ -3726,9 +3814,20 @@ impl Router {
                     }
                 }
                 let batch = &open[i..(i + RESCUE_BATCH).min(open.len())];
-                let seen = if threads > 1 && batch.len() > 1 { self.rescue_side_by_side(batch, threads, &t0, budget) } else { vec![None; batch.len()] };
+                let fresh: Vec<usize> = batch.iter().copied().filter(|&ni| vain[ni] != state).collect();
+                let beside = threads > 1 && batch.len() > 1;
+                let seen = if beside { self.rescue_side_by_side(&fresh, threads, &t0, budget) } else { vec![None; fresh.len()] };
+                let found = state;
                 for (j, &ni) in batch.iter().enumerate() {
-                    if let Some((false, walled)) = seen[j] {
+                    let asked = fresh.iter().position(|&nj| nj == ni);
+                    // Side by side a batch is judged by the copper it found; one after another
+                    // each net by the copper as it stands.
+                    let answered = if beside { asked.is_none() } else { vain[ni] == state };
+                    if answered {
+                        continue;
+                    }
+                    if let Some((false, walled)) = asked.and_then(|f| seen[f]) {
+                        vain[ni] = found;
                         // Tried on the side and nothing gained: what it said of fixed copper stands.
                         tried += 1;
                         side += 1;
@@ -3743,6 +3842,9 @@ impl Router {
                     if self.rescue_net(ni, &t0, budget).0 {
                         won += 1;
                         progress = true;
+                        state += 1;
+                    } else {
+                        vain[ni] = state;
                     }
                 }
                 i += batch.len();
@@ -4470,6 +4572,7 @@ impl Router {
             rescue_jobs: params.rescue_jobs,
             rescue_side: (0, 0, 0),
             may_miss: usize::MAX,
+            pocket: Vec::new(),
             fans_used: 0,
             in_pad: 0,
             in_pad_missed: params.in_pad.iter().map(|w| format!("{w}: FLUVA sets no vias in pads")).collect(),
@@ -4768,5 +4871,40 @@ mod tests {
         assert!(go(&[taken], true).is_err(), "in the end it may not");
         let path = go(&[taken, open], true).expect("the terminal's other points still serve");
         assert!(!path.contains(&taken));
+    }
+
+    /// A goal called shut in is one the search does not reach, whatever lies between, and one the
+    /// search does not reach out of a small pocket is called so (PCB-584).
+    #[test]
+    fn a_goal_is_called_shut_in_only_where_the_search_fails() {
+        let text = r#"(kicad_pcb (version 20241229) (generator "test") (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (net 0 "") (net 1 "A")
+  (gr_rect (start 0 0) (end 12 6) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  (footprint "t" (layer "F.Cu") (at 3 3) (property "Reference" "J1" (at 0 -2) (layer "F.SilkS")) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+  (footprint "t" (layer "F.Cu") (at 9 3) (property "Reference" "J2" (at 0 -2) (layer "F.SilkS")) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))))"#;
+        let b = crate::kicad::parse(text).unwrap().0;
+        let mut r = Router::new(&b, &RouteParams::default());
+        let (net, k) = (r.nets[0].net as u16, r.nets[0].k);
+        let (from, to) = (r.nets[0].terms[0].cells.clone(), r.nets[0].terms[1].cells.clone());
+        let full = [0, 0, r.nx as i32 - 1, r.ny as i32 - 1];
+        let mut dice = 7u64;
+        let mut roll = move || {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (dice >> 33) % 100
+        };
+        let (mut shut, mut reached, mut missed) = (0, 0, 0);
+        for round in 0..300 {
+            // Other nets' copper strewn about, thinner and thicker.
+            let share = 35 + round % 40;
+            r.occ_t[k].iter_mut().for_each(|o| *o = (roll() < share) as _);
+            r.occ_v[k].iter_mut().for_each(|o| *o = (roll() < 90) as _);
+            r.vgen += 1;
+            let called = r.shut_in(net, k, &from, &to);
+            let found = r.search(net, k, &from, Goal::Cells(&to), Pt::new(9.0, 3.0), true, full).is_ok();
+            assert!(!(called && found), "round {round}: called shut in, and the search got there");
+            shut += called as usize;
+            reached += found as usize;
+            missed += (!called && !found) as usize;
+        }
+        assert!(shut > 50 && reached > 50, "both are met: {shut} shut in, {reached} reached, {missed} not told");
     }
 }
