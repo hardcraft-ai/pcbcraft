@@ -81,3 +81,26 @@ fn the_net_is_laid_again_round_the_neck() {
     assert_eq!((drc::check(&b).missing_links(), drc::check(&b).faults()), (0, 0));
     assert!(said.borrow()[0].contains("VCC on In1.Cu would be cut by the SIG via at (20.00, 10.00)"), "{:?}", said.borrow());
 }
+
+/// A strip of GND poured over the plane of VCC from edge to edge leaves it in two: the router,
+/// which takes the outline for whole, lays nothing, and the two are joined by a track after.
+#[test]
+fn pieces_of_a_plane_that_do_not_meet_are_joined_by_a_track() {
+    let mut start = board();
+    start.nets.push("GND".into());
+    let over = |x0: f64, x1: f64| vec![[(x0, 1.0), (x1, 1.0), (x1, 19.0), (x0, 19.0)].map(|(x, y)| Pt::new(x, y)).to_vec()];
+    start.zones[0].polys = over(1.0, 39.0);
+    start.zones[0].area = 684.0;
+    let strip = pcbcraft::board::Zone { net: 3, area: 36.0, polys: over(19.0, 21.0), priority: 1, ..start.zones[0].clone() };
+    start.zones.push(strip);
+    assert_eq!(drc::check(&start).unconnected.iter().filter(|u| u.0 == 1).count(), 0);
+    assert_eq!(torn::loose(&start).get(&1), Some(&1));
+    let mut b = start.clone();
+    // Nothing of it was asked and no via of a run is to blame: it is left as it came.
+    assert!(link::bridge(&mut b, &start, &link::Ask::default(), &RouteParams::default(), 60.0).is_empty());
+    let said = link::bridge(&mut b, &start, &link::Ask { nets: vec![1], ..Default::default() }, &RouteParams::default(), 60.0);
+    assert!(said.len() == 1 && said[0].contains("joined with"), "{said:?}");
+    assert!(torn::loose(&b).is_empty());
+    assert!(b.tracks.iter().all(|t| t.net == 1 && !t.locked) && !b.tracks.is_empty());
+    assert_eq!(drc::check(&b).faults(), 0);
+}

@@ -178,6 +178,9 @@ pub struct RouteParams {
     pub plane_nets: Vec<usize>,
     /// Also treat every net with a zone on a plane layer as a plane net.
     pub auto_planes: bool,
+    /// Nets of planes that came loose in pieces: joined by tracks like any other net, the copper
+    /// there is counted as one where the pour of it, reckoned (`torn::Pour`), joins it.
+    pub in_pieces: Vec<usize>,
     /// Nets left alone.
     pub skip_nets: Vec<usize>,
     /// Keep the tracks and vias the board has: they stay where they are, as fixed copper, and only
@@ -270,6 +273,7 @@ impl Default for RouteParams {
             roles: Vec::new(),
             plane_nets: Vec::new(),
             auto_planes: true,
+            in_pieces: Vec::new(),
             skip_nets: Vec::new(),
             keep: false,
             only_nets: Vec::new(),
@@ -715,7 +719,8 @@ fn stamp_track(grid: &Grid, hard_t: &mut [Vec<u16>], hard_v: &mut [Vec<u16>], si
 /// The terminals of a net with copper that stays: pads joined by that copper become one
 /// terminal, together with the grid points on the copper itself.
 #[allow(clippy::type_complexity)]
-fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad], free: impl Fn(u32) -> bool, (x0, y0, g, nx, ny, nl, plane): (f64, f64, f64, usize, usize, usize, usize)) -> Vec<Term> {
+#[allow(clippy::too_many_arguments)]
+fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pour: Option<&crate::torn::Pour>, pads: &[AbsPad], free: impl Fn(u32) -> bool, (x0, y0, g, nx, ny, nl, plane): (f64, f64, f64, usize, usize, usize, usize)) -> Vec<Term> {
     let tracks: Vec<&Track> = b.tracks.iter().filter(|t| t.net == net && (keep || t.locked) && t.layer < nl).collect();
     let vias: Vec<&Via> = b.vias.iter().filter(|v| v.net == net && (keep || v.locked)).collect();
     // Items: the terminals, then the tracks, then the vias.
@@ -777,6 +782,21 @@ fn join_kept(terms: Vec<Term>, b: &Board, net: usize, keep: bool, pads: &[AbsPad
             let stands: Vec<usize> = stands.collect();
             for w in stands.windows(2) {
                 join(&mut uf, w[0], w[1]);
+            }
+        }
+    }
+    // The pieces of its planes, as a pour round the copper there is would leave them.
+    if let Some(pour) = pour {
+        let mut first: HashMap<(usize, u32), usize> = HashMap::new();
+        let pads_on = (0..nt).map(|ti| (ti, pads[terms[ti].pad].shape, if pads[terms[ti].pad].kind == PadKind::Thru { u32::MAX } else { pad_layers(ti) }));
+        let ends = (0..ntr).flat_map(|j| [tracks[j].a, tracks[j].b].map(|e| (nt + j, RBox::circle(e, tracks[j].width / 2.0), 1 << tracks[j].layer)));
+        let down = (0..vias.len()).map(|j| (nt + ntr + j, RBox::circle(vias[j].pos, vias[j].dia / 2.0), vias[j].layer_mask(nl)));
+        for (i, shape, layers) in pads_on.chain(ends).chain(down) {
+            for l in (0..nl).filter(|l| layers & (1 << l) != 0) {
+                for part in pour.parts(l, net, &shape) {
+                    let at = *first.entry((l, part)).or_insert(i);
+                    join(&mut uf, i, at);
+                }
             }
         }
     }
@@ -1779,6 +1799,7 @@ impl Router {
             let part = &b.parts[pads[pi].part];
             format!("pad {}.{} ({}) has no free grid point: use a finer grid or a narrower track", part.refdes, part.pads[pads[pi].pad].name, b.net_name(net))
         };
+        let pour = (!params.in_pieces.is_empty()).then(|| crate::torn::Pour::of(b, b.plane_layer_mask()));
         let mut nets: Vec<NetState> = Vec::new();
         let mut no_cell: Vec<(usize, usize)> = Vec::new(); // (net state, term)
         for (net, list) in by_net.iter().enumerate() {
@@ -1845,8 +1866,9 @@ impl Router {
             // Copper of the net that stays joins the pads it touches into one terminal, and is part
             // of it: a track may start anywhere on it. Only the islands are then joined, and the
             // copper there is is built on, not laid a second time.
-            if !is_plane && (kept_ends.contains_key(&net) || (params.keep && b.zones.iter().any(|z| z.net == net && !z.fills.is_empty()))) {
-                terms = join_kept(terms, b, net, params.keep, &pads, |n| allowed(hard_t[k][n as usize], net), (x0, y0, g, nx, ny, nl, plane));
+            let pour = pour.as_ref().filter(|_| params.in_pieces.contains(&net));
+            if !is_plane && (kept_ends.contains_key(&net) || pour.is_some() || (params.keep && b.zones.iter().any(|z| z.net == net && !z.fills.is_empty()))) {
+                terms = join_kept(terms, b, net, params.keep, pour, &pads, |n| allowed(hard_t[k][n as usize], net), (x0, y0, g, nx, ny, nl, plane));
                 if terms.len() < 2 {
                     continue;
                 }
@@ -4617,7 +4639,7 @@ pub fn left_alone(params: &RouteParams, net: usize) -> bool {
 /// of the plane layers `plane_mask`. The pads of such a net are joined to the plane, not by
 /// tracks to each other.
 pub fn carried_by_plane(board: &Board, params: &RouteParams, plane_mask: u32, net: usize) -> bool {
-    params.plane_nets.contains(&net) || (params.auto_planes && board.zone_layers(net) & plane_mask != 0)
+    !params.in_pieces.contains(&net) && (params.plane_nets.contains(&net) || params.auto_planes && board.zone_layers(net) & plane_mask != 0)
 }
 
 /// The pads each net is taken to: per net, indexes into `pads` (the board's `abs_pads`). Left

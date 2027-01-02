@@ -627,8 +627,9 @@ pcbcraft: automatic placement and routing for KiCad boards
       --cut-pour N         how much dearer a step is across another net's pour on a signal layer,
                            where no plane of that net joins what the track cuts apart (default 1 =
                            twice as dear, 0 = pours left out of account)
-      --no-mend            leave vias where they cut a plane apart. Otherwise their nets are
-                           joined again round those places, with --link and after a whole routing
+      --no-mend            leave planes cut apart. Otherwise the nets of vias that cut one are
+                           joined again round those places, with --link and after a whole routing,
+                           and pieces of a plane that do not meet are joined with a track
       --passes N           optimisation passes after the first routing, default 3 (0 = stage one only)
       --no-centre          leave tracks where the search laid them. Otherwise stage two ends by
                            sliding every stretch of track that has copper or the edge on both
@@ -3186,6 +3187,9 @@ fn route_link(a: &Args) -> Result<Linked, String> {
         link::mend(&mut b, &start, &mut done, &ask, &p, 60.0f64.max(t0.elapsed().as_secs_f64() * 0.1), &|l| println!("{l}"));
     }
     pcbcraft::finish::finish_run(&mut b, &before, &done, &ask, &walls, &p, &finish_of(a), &|l| println!("{l}"));
+    if !a.has("no-mend") {
+        link::bridge(&mut b, &start, &ask, &p, 60.0).iter().for_each(|l| println!("{l}"));
+    }
     if let Some(l) = link::torn_line(&start, &b) {
         println!("{l}");
     }
@@ -3918,6 +3922,10 @@ impl RouteRun<'_> {
         if let Some(was) = thinned {
             let r = pcbcraft::thin::grow_back(&mut b, was);
             println!("widened    {:.1} mm of track to its class's width, {:.1} mm part of the way, {:.1} mm left thin for want of room", r.full_mm, r.wider_mm, r.kept_mm);
+        }
+        if !a.has("no-mend") {
+            let left = route::minutes_left(p.max_minutes, t0.elapsed().as_secs_f64()) * 60.0;
+            pcbcraft::link::bridge(&mut b, &before, &Default::default(), &p, if left > 0.0 { left.min(60.0) } else { 60.0 }).iter().for_each(|l| println!("{l}"));
         }
         if let Some(l) = pcbcraft::link::torn_line(&before, &b) {
             println!("{l}");
