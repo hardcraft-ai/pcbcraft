@@ -266,6 +266,135 @@ pub fn not_worth_keeping(start: &Board, done: &Done, ask: &Ask) -> Option<String
     })
 }
 
+/// Planes that the new vias of a run tear are made whole again (PCB-580): a via that did it is
+/// taken up with the tracks that end at it, and its net joined again with that place closed to
+/// vias, and again where that tears elsewhere; one via at a time, then all of them together.
+/// What is laid is kept when fewer planes are torn, no more links are open and no fault is new;
+/// where no such way is found the board stays as routed and that is said. `start`: the board as
+/// it came, `done` the run. At most `seconds`, or a little over.
+pub fn mend(b: &mut Board, start: &Board, done: &mut Done, ask: &Ask, p: &RouteParams, seconds: f64, say: &dyn Fn(String)) {
+    // A pair or a bundle is laid as one, and lanes drawn for it stay where they are.
+    if ask.pair.is_some() || !ask.lanes.is_empty() || !ask.taps.is_empty() {
+        return;
+    }
+    let mut torn = crate::torn::tears(start, b);
+    if torn.is_empty() {
+        return;
+    }
+    const DEEP: usize = 4;
+    const SINGLY: usize = 12;
+    let t0 = std::time::Instant::now();
+    let nl = b.layers.len();
+    let first = tear_list(b, &torn);
+    let weight = |t: &[crate::torn::Tear]| t.iter().map(|x| x.loose).sum::<usize>();
+    let mut shut: Vec<Keepout> = Vec::new();
+    let mut moved: Vec<usize> = Vec::new();
+    'better: loop {
+        // The vias of other nets first: one of the plane's own that stands on the loose piece
+        // is seldom what cut it off.
+        let (mut by, mut own): (Vec<crate::board::Via>, Vec<crate::board::Via>) = Default::default();
+        for t in &torn {
+            for v in &t.by {
+                let list = if v.net == t.net { &mut own } else { &mut by };
+                if !list.iter().any(|x| x.key() == v.key()) {
+                    list.push(v.clone());
+                }
+            }
+        }
+        by.extend(own);
+        let mut groups: Vec<Vec<crate::board::Via>> = by.iter().take(SINGLY).map(|v| vec![v.clone()]).collect();
+        if by.len() > 1 {
+            groups.push(by);
+        }
+        for group in groups {
+            let mut closed = shut.clone();
+            let mut nb = b.clone();
+            let mut out = group;
+            let mut nets: Vec<usize> = Vec::new();
+            for _ in 0..DEEP {
+                let left = seconds - t0.elapsed().as_secs_f64();
+                if left <= 0.0 {
+                    break 'better;
+                }
+                closed.extend(out.iter().map(|v| crate::torn::shut_to_vias(v, nl)));
+                for v in &out {
+                    if !nets.contains(&v.net) {
+                        nets.push(v.net);
+                    }
+                }
+                nb.vias.retain(|v| !out.iter().any(|o| o.key() == v.key()));
+                nb.tracks.retain(|t| t.locked || !out.iter().any(|o| o.net == t.net && (t.a.dist(o.pos) < 1e-4 || t.b.dist(o.pos) < 1e-4)));
+                let again = Ask { nets: nets.clone(), fence: ask.fence.iter().chain(&closed).cloned().collect(), anew: false, ..ask.clone() };
+                let more = run_on(&mut nb, &again, &RouteParams { max_minutes: left / 60.0, ..p.clone() }, &|_| {});
+                if more.check.missing_links() > done.check.missing_links() || more.check.faults() > done.check.faults() || more.check.count("dangling") > done.check.count("dangling") {
+                    break;
+                }
+                let now = crate::torn::tears(start, &nb);
+                if weight(&now) < weight(&torn) {
+                    *b = nb;
+                    for x in done.report.nets.iter_mut() {
+                        x.2 = more.check.unconnected.iter().find(|u| u.0 == x.0).map_or(0, |u| u.1);
+                    }
+                    done.kept.extend(more.kept);
+                    done.check = more.check;
+                    moved.extend(nets.iter().filter(|n| !moved.contains(n)).copied().collect::<Vec<_>>());
+                    (torn, shut) = (now, closed);
+                    if torn.is_empty() {
+                        break 'better;
+                    }
+                    continue 'better;
+                }
+                // The same net's via tears it elsewhere: that place is closed too.
+                out = now.iter().flat_map(|t| &t.by).filter(|v| nets.contains(&v.net) && !b.vias.iter().any(|o| o.key() == v.key())).cloned().collect();
+                if out.is_empty() {
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    let names = || moved.iter().map(|&n| b.net_name(n)).collect::<Vec<_>>().join(", ");
+    if torn.is_empty() {
+        say(format!("planes     {first}: {} led round, and the planes stay whole", names()));
+    } else if !moved.is_empty() {
+        say(format!("planes     {first}: {} led round, which mends a part of it", names()));
+    }
+}
+
+/// [`mend`] after a whole routing of the board from `start`.
+pub fn mend_whole(b: &mut Board, start: &Board, p: &RouteParams, seconds: f64, say: &dyn Fn(String)) {
+    let mut done = Done { report: LinkReport::default(), backed: Vec::new(), reopened: Vec::new(), check: drc::check(b), kept: Vec::new(), taken_up: Default::default(), unlaid: false };
+    mend(b, start, &mut done, &Ask::default(), p, seconds, say);
+    for l in lay_kept(b, &done.kept, p) {
+        say(l);
+    }
+}
+
+/// The planes torn, in words: net, layer and the places of the vias.
+fn tear_list(b: &Board, torn: &[crate::torn::Tear]) -> String {
+    let each: Vec<String> = torn
+        .iter()
+        .take(4)
+        .map(|t| {
+            let at: Vec<String> = t.by.iter().take(3).map(|v| format!("{} via at ({:.2}, {:.2})", b.net_name(v.net), v.pos.x, v.pos.y)).collect();
+            let more = if t.by.len() > 3 { " and more" } else { "" };
+            if t.by.iter().all(|v| v.net == t.net) {
+                // Its own ways down: the piece was loose before they came.
+                format!("{} on {} lies in pieces that do not meet, the smaller reached by the {}{more}", b.net_name(t.net), b.layers[t.layer], at.join(", "))
+            } else {
+                format!("{} on {} would be cut by the {}{more}", b.net_name(t.net), b.layers[t.layer], at.join(", "))
+            }
+        })
+        .collect();
+    format!("{}{}", each.join("; "), if torn.len() > 4 { " and more" } else { "" })
+}
+
+/// What a run leaves torn of the planes, told when all is done: None when they are whole.
+pub fn torn_line(start: &Board, b: &Board) -> Option<String> {
+    let torn = crate::torn::tears(start, b);
+    (!torn.is_empty()).then(|| format!("torn       {}: a piece of the plane comes loose with pins on it (pcbcraft fill and check show it): join the two with a track on another layer, or move the via", tear_list(b, &torn)))
+}
+
 /// The links a whole routing left open, tried once more net by net when its copper has been pulled
 /// tight: a detour cut short can leave the room a net found none of while every net wanted its
 /// way (the corpus of human boards: such a net joined at once by `route BOARD --link NET`). Each

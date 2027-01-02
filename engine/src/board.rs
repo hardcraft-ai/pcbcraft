@@ -476,6 +476,10 @@ pub struct Zone {
     /// The copper KiCad poured, when the file holds it and the copper around it has not changed
     /// since: one outline per piece, with the layer it is on.
     pub fills: Vec<(usize, Vec<Pt>)>,
+    /// How far its copper keeps from other nets' at the least, mm, whatever their classes say,
+    /// and the narrowest strip of it that is poured.
+    pub gap: f64,
+    pub min_width: f64,
 }
 
 /// Pad placed on the board.

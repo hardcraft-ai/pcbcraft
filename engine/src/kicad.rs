@@ -662,7 +662,7 @@ pub fn parse(src: &str) -> Result<(Board, Doc), String> {
                         .filter_map(|f| Some((layer_name(f).and_then(layer_of)?, f.child("pts")?.children("xy").filter_map(|p| Some(Pt::new(p.f64(1)?, p.f64(2)?))).collect::<Vec<Pt>>())))
                         .filter(|(_, poly)| poly.len() >= 3)
                         .collect();
-                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills });
+                    board.zones.push(Zone { net, layers, area, polys, priority: num(node, "priority", 0.0) as i64, fills, gap: node.child("connect_pads").map_or(0.0, |c| num(c, "clearance", 0.0)), min_width: num(node, "min_thickness", 0.25) });
                 }
                 board.keepouts.extend(keepouts_of(node, layers, |p| p));
                 // A rule area with a name can be spoken of by rules, whatever it forbids itself.
